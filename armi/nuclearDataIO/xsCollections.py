@@ -170,7 +170,7 @@ class XSCollection:
             return default
 
     def getAbsorptionXS(self):
-        """Return total absorption XS, which is the sum of capture + fission + others."""
+        """Return the list of absorption-reaction XS arrays; their sum is the total absorption XS."""
         absXS = [
             self.nGamma,
             self.fission,

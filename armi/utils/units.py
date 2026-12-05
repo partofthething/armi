@@ -141,8 +141,8 @@ def getTk(Tc=None, Tk=None):
 
     Raises
     ------
-    TypeError
-        The temperature was not provided as an int or float.
+    ValueError
+        Neither or both of Tc and Tk were given; exactly one temperature is required.
     """
     if not ((Tc is not None) ^ (Tk is not None)):
         raise ValueError(f"Cannot produce T in K from Tc={Tc} and Tk={Tk}. Please supply a single temperature.")
@@ -160,8 +160,8 @@ def getTc(Tc=None, Tk=None):
 
     Raises
     ------
-    TypeError
-        The temperature was not provided as an int or float.
+    ValueError
+        Neither or both of Tc and Tk were given; exactly one temperature is required.
     """
     if not ((Tc is not None) ^ (Tk is not None)):
         raise ValueError(f"Cannot produce T in C from Tc={Tc} and Tk={Tk}. Please supply a single temperature.")
@@ -179,8 +179,8 @@ def getTf(Tc=None, Tk=None):
 
     Raises
     ------
-    TypeError
-        The temperature was not provided as an int or float.
+    ValueError
+        Neither or both of Tc and Tk were given; exactly one temperature is required.
     """
     return 1.8 * getTc(Tc, Tk) + 32.0
 
