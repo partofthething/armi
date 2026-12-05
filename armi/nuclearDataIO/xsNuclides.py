@@ -200,7 +200,7 @@ def _mergeAttributes(this, other, attrName):
     attr2 = getattr(other, attrName)
     if attr1 is not None and attr2 is not None:
         raise AttributeError(
-            f"Cannot merge {this} and {other}, the attribute `{attrName}` has been assigned on bothinstances."
+            f"Cannot merge {this} and {other}, the attribute `{attrName}` has been assigned on both instances."
         )
 
     return attr1 if attr1 is not None else attr2

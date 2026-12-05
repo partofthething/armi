@@ -112,7 +112,7 @@ class Case:
 
         See Also
         --------
-        writeInputs : writes the ``independentVariabls`` setting
+        writeInputs : writes the ``independentVariables`` setting
         """
         if not self._independentVariables:
             for indepStr in self.cs["independentVariables"]:
@@ -606,7 +606,7 @@ class Case:
                         # don't bother copying absolute files
                         continue
                     if not includeSrc.exists():
-                        raise OSError(f"The input file file `{includeSrc}` referenced at {mark} does not exist.")
+                        raise OSError(f"The input file `{includeSrc}` referenced at {mark} does not exist.")
                     pathTools.copyOrWarn(
                         f"auxiliary input file `{includeSrc}` referenced at {mark}",
                         includeSrc,

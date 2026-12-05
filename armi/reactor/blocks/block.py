@@ -1583,6 +1583,20 @@ class Block(composites.Composite):
         """
         return self.getFissionEnergyGenerationConstants() + self.getCaptureEnergyGenerationConstants()
 
+    def _energyGenerationConstants(self, compute, what: str):
+        """Run an ``xsCollections`` energy generation/deposition computation for this block.
+
+        All four ``get*Energy*Constants`` methods are this: require a cross section library, then
+        compute with the block's number densities, library and micro suffix. Only ``compute`` and
+        the ``what`` named in the error differ between them.
+        """
+        if not self.core.lib:
+            raise RuntimeError(
+                f"Cannot compute {what} energy generation group constants without a cross section library. "
+                "Please ensure a library exists."
+            )
+        return compute(self.getNumberDensities(), self.core.lib, self.getMicroSuffix())
+
     def getFissionEnergyGenerationConstants(self):
         """
         Get the fission energy generation group constants for a block.
@@ -1599,14 +1613,7 @@ class Block(composites.Composite):
         RuntimeError:
             Reports if a cross section library is not assigned to a reactor.
         """
-        if not self.core.lib:
-            raise RuntimeError(
-                "Cannot compute energy generation group constants without a library. Please ensure a library exists."
-            )
-
-        return xsCollections.computeFissionEnergyGenerationConstants(
-            self.getNumberDensities(), self.core.lib, self.getMicroSuffix()
-        )
+        return self._energyGenerationConstants(xsCollections.computeFissionEnergyGenerationConstants, "fission")
 
     def getCaptureEnergyGenerationConstants(self):
         """
@@ -1616,7 +1623,7 @@ class Block(composites.Composite):
 
         Returns
         -------
-        fissionEnergyGenConstant: np.ndarray
+        captureEnergyGenConstant: np.ndarray
             Energy generation group constants (Joules/cm)
 
         Raises
@@ -1624,14 +1631,7 @@ class Block(composites.Composite):
         RuntimeError:
             Reports if a cross section library is not assigned to a reactor.
         """
-        if not self.core.lib:
-            raise RuntimeError(
-                "Cannot compute energy generation group constants without a library. Please ensure a library exists."
-            )
-
-        return xsCollections.computeCaptureEnergyGenerationConstants(
-            self.getNumberDensities(), self.core.lib, self.getMicroSuffix()
-        )
+        return self._energyGenerationConstants(xsCollections.computeCaptureEnergyGenerationConstants, "capture")
 
     def getNeutronEnergyDepositionConstants(self):
         """
@@ -1647,15 +1647,7 @@ class Block(composites.Composite):
         RuntimeError:
             Reports if a cross section library is not assigned to a reactor.
         """
-        if not self.core.lib:
-            raise RuntimeError(
-                "Cannot get neutron energy deposition group constants without "
-                "a library. Please ensure a library exists."
-            )
-
-        return xsCollections.computeNeutronEnergyDepositionConstants(
-            self.getNumberDensities(), self.core.lib, self.getMicroSuffix()
-        )
+        return self._energyGenerationConstants(xsCollections.computeNeutronEnergyDepositionConstants, "neutron")
 
     def getGammaEnergyDepositionConstants(self):
         """
@@ -1671,14 +1663,7 @@ class Block(composites.Composite):
         RuntimeError:
             Reports if a cross section library is not assigned to a reactor.
         """
-        if not self.core.lib:
-            raise RuntimeError(
-                "Cannot get gamma energy deposition group constants without a library. Please ensure a library exists."
-            )
-
-        return xsCollections.computeGammaEnergyDepositionConstants(
-            self.getNumberDensities(), self.core.lib, self.getMicroSuffix()
-        )
+        return self._energyGenerationConstants(xsCollections.computeGammaEnergyDepositionConstants, "gamma")
 
     def getBoronMassEnrich(self):
         """Return B-10 mass fraction."""

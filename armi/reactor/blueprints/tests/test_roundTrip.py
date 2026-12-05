@@ -62,7 +62,7 @@ BLUEPRINTS = [
 ]
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _readResolved(relPath):
     r"""Read a blueprint and paste in its ``!include``\ s, the way ``loadFromCs`` does.
 

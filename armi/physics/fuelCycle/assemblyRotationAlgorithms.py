@@ -128,6 +128,6 @@ def simpleAssemblyRotation(fh):
             a.rotate(rot)
             numRotated += 1
             ring, pos = a.spatialLocator.getRingPos()
-            runLog.extra(f"Rotating Assembly ({ring},{pos}) to Orientation {1}")
+            runLog.extra(f"Rotating Assembly ({ring},{pos}) by {math.degrees(rot):.0f} degrees")
 
     runLog.extra(f"Rotated {numRotated} assemblies")

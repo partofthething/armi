@@ -86,8 +86,6 @@ class PiecewiseFunction(Function):
         return msg
 
     def clear(self) -> None:
-        for fun in self.functions:
-            del fun
         self.functions.clear()
 
     def _parseSpecific(self, node):

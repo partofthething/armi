@@ -633,8 +633,6 @@ class XSModelingOptions:
         """
         if type(validBlockTypes) is bool:
             validBlockTypes = None if validBlockTypes else ["fuel"]
-        else:
-            validBlockTypes = validBlockTypes
 
         defaults = {}
         if self.xsIsPregenerated:

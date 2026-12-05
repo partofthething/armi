@@ -141,7 +141,7 @@ class Transmutable:
 
     def getPreferredProduct(self, libraryNucNames):
         """
-        Get the index of the most preferred transmutation product/decay daughter.
+        Get the most preferred transmutation product/decay daughter from the available options.
 
         Notes
         -----
