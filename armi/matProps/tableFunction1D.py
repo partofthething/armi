@@ -102,4 +102,4 @@ class TableFunction1D(TableFunction):
         if var in point:
             return linearLinear(point[var], self._var1s, self._values)
 
-        raise ValueError(f"Specified point does contain the correct independent variables: {self.independentVars}")
+        raise ValueError(f"Specified point does not contain the correct independent variables: {self.independentVars}")

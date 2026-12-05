@@ -336,7 +336,7 @@ class Operator:
 
     def __exit__(self, exception_type, exception_value, stacktrace):
         if any([exception_type, exception_value, stacktrace]):
-            runLog.error(rf"{exception_type}\n{exception_value}\{stacktrace}")
+            runLog.error(f"{exception_type}\n{exception_value}\n{stacktrace}")
             self.interactAllError()
 
     def operate(self):
@@ -763,12 +763,14 @@ class Operator:
 
         if iFunc:
             if issubclass(type(iFunc), type(interface)):
-                runLog.info(f"Ignoring Interface {interface} because existing interface {iFunc} already  more specific")
+                runLog.info(
+                    f"Ignoring Interface {interface} because existing interface {iFunc} is already more specific"
+                )
                 return
             if issubclass(type(interface), type(iFunc)):
                 self.removeInterface(iFunc)
                 runLog.info(
-                    f"Will Insert Interface {interface} because it is a subclass of {iFunc} interface and  more derived"
+                    f"Will Insert Interface {interface} because it is a subclass of {iFunc} interface and more derived"
                 )
             else:
                 raise RuntimeError(

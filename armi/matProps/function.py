@@ -104,8 +104,8 @@ class Function:
         # input sanity checking
         if not self.independentVars.keys() <= data.keys():
             raise KeyError(
-                f"Material {self.material.name}, Property {self.property.name}: Specified point {data} does contain the"
-                f" correct independent variables: {self.independentVars}"
+                f"Material {self.material.name}, Property {self.property.name}: Specified point {data} does not"
+                f" contain the correct independent variables: {self.independentVars}"
             )
         if not self.inRange(data):
             raise ValueError(
@@ -183,7 +183,7 @@ class Function:
 
     def getMaxBound(self, var) -> float:
         """
-        Returns the minimum bound for the requested variable.
+        Returns the maximum bound for the requested variable.
 
         Returns
         -------

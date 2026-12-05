@@ -145,7 +145,9 @@ class TableFunction2D(TableFunction):
             columnVal = point[columnVar]
             rowVal = point[rowVar]
         else:
-            raise ValueError(f"Specified point does contain the correct independent variables: {self.independentVars}")
+            raise ValueError(
+                f"Specified point does not contain the correct independent variables: {self.independentVars}"
+            )
 
         cIndex = findIndex(columnVal, self._columnValues)
         rVal0 = logLinear(rowVal, self._rowValues, self._data[cIndex])

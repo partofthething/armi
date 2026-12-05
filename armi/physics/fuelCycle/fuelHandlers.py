@@ -689,10 +689,6 @@ class FuelHandler:
                 # scanning through the additional rings.
                 return minDiff[1]
 
-        if not minDiff[1]:
-            # can't find assembly in targetRing with close param to compareTo
-            pass
-
         if findMany:
             assemList.sort()  # prefer items that have params that are the closest to the value.
             # extract the assemblies.
@@ -1268,9 +1264,9 @@ class FuelHandler:
                     try:
                         enrich = [float(e) for e in enrichList]
                     except (TypeError, ValueError) as ee:
-                        raise InputError("fuelEnrichment values must be numeric. Got {enrichList}") from ee
+                        raise InputError(f"fuelEnrichment values must be numeric. Got {enrichList}") from ee
                     if any(e < 0 or e > 1 for e in enrich):
-                        raise InputError("fuelEnrichment values must be between 0 and 1. Got {enrich}")
+                        raise InputError(f"fuelEnrichment values must be between 0 and 1. Got {enrich}")
 
                     ringPosCycle = action.get("ringPosCycle")
                     if locs[0] == "SFP":
@@ -1292,9 +1288,9 @@ class FuelHandler:
                 elif "swap" in action:
                     swap = action["swap"]
                     if not isinstance(swap, list) or len(swap) != 2:
-                        raise InputError("swap must be a list of two location labels, got {swap}")
+                        raise InputError(f"swap must be a list of two location labels, got {swap}")
                     if any(not isinstance(item, str) for item in swap):
-                        raise InputError("swap entries must be strings, got {swap}")
+                        raise InputError(f"swap entries must be strings, got {swap}")
                     for loc in swap:
                         FuelHandler.validateLoc(loc, cycle)
                     loc1, loc2 = swap
