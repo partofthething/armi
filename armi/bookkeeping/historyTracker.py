@@ -55,10 +55,10 @@ Now you can do a few things, such as::
 
     # get some info about what's stored in the history
     assemsWithHistory = history.getDetailAssemblies()
-    timeStepsAvailable = history.getTimeIndices()
+    timeStepsAvailable = history.getTimeSteps()
 
-    # now go out and get some time-dependent block params:
-    fluxAtTimeStep3 = history.getBlockHistoryVal("B1003A", "flux", 3)
+    # now go out and get some time-dependent block params, at a (cycle, node) time step:
+    flux = history.getBlockHistoryVal("B1003A", "flux", (0, 3))
 
 Specifying blocks and assemblies to track
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

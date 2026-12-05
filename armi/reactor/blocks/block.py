@@ -293,23 +293,16 @@ class Block(composites.Composite):
 
     def autoCreateSpatialGrids(self, systemSpatialGrid=None):
         """
-        Creates a spatialGrid for a Block.
+        Give this block the system's spatial grid if it does not already have one.
 
-        Blocks do not always have a spatialGrid from Blueprints, but some Blocks can have their
-        spatialGrids inferred based on the multiplicity of their components. This would add the
-        ability to create a spatialGrid for a Block and give its children the corresponding
-        spatialLocators if certain conditions are met.
+        Blocks normally arrive with a spatialGrid from Blueprints or a converter; this is the
+        fallback for a block that has none, attaching the parent system's grid to it. It does not
+        infer a grid from component multiplicities.
 
         Parameters
         ----------
         systemSpatialGrid : Grid, optional
-            Spatial Grid of the system-level parent of this Assembly that contains this Block.
-
-        Raises
-        ------
-        ValueError
-            If the multiplicities of the block are not only 1 or N or if generated ringNumber leads
-            to more positions than necessary.
+            Spatial grid of the system-level parent that contains this block.
         """
         if self.spatialGrid is None:
             self.spatialGrid = systemSpatialGrid
