@@ -1607,7 +1607,8 @@ class Composite(ArmiObject):
         operations can be fairly heavy. Rather, this only checks direct identity
         matches.
         """
-        return id(item) in {id(c) for c in self._children}
+        # any(...) short-circuits and allocates nothing, unlike building an id-set per test
+        return any(c is item for c in self._children)
 
     def sort(self):
         """Sort the children of this object."""

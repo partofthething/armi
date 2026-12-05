@@ -108,9 +108,11 @@ def getPowerFractions(cs):
     other contexts (i.e. in the preparation of restart runs).
     """
     if cs["cycles"] != []:
+        # getBurnSteps re-parses the whole cycles structure, so resolve it once, not per cycle
+        burnSteps = getBurnSteps(cs)
         return [
             expandRepeatedFloats(
-                (cycle["power fractions"]) if "power fractions" in cycle.keys() else [1] * getBurnSteps(cs)[cycleIdx]
+                (cycle["power fractions"]) if "power fractions" in cycle.keys() else [1] * burnSteps[cycleIdx]
             )
             for (cycleIdx, cycle) in enumerate(cs["cycles"])
         ]

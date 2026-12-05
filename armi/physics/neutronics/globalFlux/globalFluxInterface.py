@@ -974,6 +974,9 @@ def calcReactionRates(obj, keff, lib):
         rate[simple] = 0.0
 
     numberDensities = obj.getNumberDensities()
+    # both are the same for every nuclide in this object, so resolve them once, not per nuclide
+    microSuffix = obj.getMicroSuffix()
+    mgFlux = obj.getMgFlux()
 
     for nucName, numberDensity in numberDensities.items():
         if numberDensity == 0.0:
@@ -982,11 +985,10 @@ def calcReactionRates(obj, keff, lib):
         for simple in RX_PARAM_NAMES:
             nucrate[simple] = 0.0
 
-        nucMc = lib.getNuclide(nucName, obj.getMicroSuffix())
+        nucMc = lib.getNuclide(nucName, microSuffix)
         micros = nucMc.micros
 
         # absorption is fission + capture (no n2n here)
-        mgFlux = obj.getMgFlux()
         for name in RX_ABS_MICRO_LABELS:
             for g, (groupFlux, xs) in enumerate(zip(mgFlux, micros[name])):
                 dphi = numberDensity * groupFlux
@@ -1005,8 +1007,7 @@ def calcReactionRates(obj, keff, lib):
             nucrate["rateProdN2n"] += 2.0 * dphi * n2nXs
 
         for simple in RX_PARAM_NAMES:
-            if nucrate[simple]:
-                rate[simple] += nucrate[simple]
+            rate[simple] += nucrate[simple]
 
     for paramName, val in rate.items():
         obj.p[paramName] = val  # put in #/cm^3/s
