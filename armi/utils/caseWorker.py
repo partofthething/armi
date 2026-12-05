@@ -28,8 +28,9 @@ RESULT_FILE = "suite-result.json"
 LOG_FILE = "suite-worker.log"
 STOP_FILE = "suite-stop"
 
-#: Seconds between looks for a stop request.
-POLL_SECONDS = 2
+#: Seconds between looks for a stop request or a timeout. Small enough that a stop is honored
+#: promptly and a timeout fires close to its deadline, cheap enough to poll on a shared file system.
+POLL_SECONDS = 1
 
 #: Seconds between asking a timed-out task to stop and killing it.
 GRACE_SECONDS = 10

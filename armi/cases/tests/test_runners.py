@@ -184,6 +184,8 @@ class TestLocalRunner(unittest.TestCase):
             builder.addModifierSet(())
             suite = builder.buildSuite(namingFunc=nameByIndex, task=f"{__name__}:sleepy")
             (case,) = list(suite)
+            # the timeout only has to outlast the worker's start-up (it imports ARMI before the task
+            # runs); keep a wide margin so this is not flaky on a slow or loaded CI runner
             results = suite.run(LocalRunner(maxWorkers=1, timeout=8))
             self.assertEqual(results[case.title]["status"], "timeout")
             with open(os.path.join(case.directory, "grandchild.pid")) as f:

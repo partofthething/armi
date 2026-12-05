@@ -36,6 +36,7 @@ here; none of it changes what the file means, and it is normalized to one house 
 out. :py:mod:`armi.utils.tests.test_yamlSchema` covers the formatting rules themselves.
 """
 
+import functools
 import io
 import os
 import unittest
@@ -61,8 +62,13 @@ BLUEPRINTS = [
 ]
 
 
+@functools.lru_cache(maxsize=None)
 def _readResolved(relPath):
-    r"""Read a blueprint and paste in its ``!include``\ s, the way ``loadFromCs`` does."""
+    r"""Read a blueprint and paste in its ``!include``\ s, the way ``loadFromCs`` does.
+
+    Cached: the three round-trip tests below each walk every blueprint, and re-reading and
+    re-resolving the ``!include``\ s from disk each time is pure repeated I/O.
+    """
     path = os.path.join(TESTING_ROOT, "reactors", relPath)
     with open(path) as f:
         return textProcessors.resolveMarkupInclusions(f, os.path.dirname(path)).getvalue()

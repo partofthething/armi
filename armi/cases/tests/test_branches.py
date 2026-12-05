@@ -174,6 +174,8 @@ class TestSnapshotExecutor(BranchTestCase):
         self.assertEqual(worker.readJob(directory)["kind"], "branch")
 
     def test_timeoutAndFailure(self):
+        # generous timeout: the worker imports ARMI before the task runs, and this must not be
+        # flaky on a slow or loaded CI runner
         executor = SnapshotExecutor(LocalRunner(maxWorkers=2), timeout=5)
         results = runBranches(self.r, self.cs, [SetPower(1.0)], sleepy, executor)
         self.assertEqual(results["branch000"]["status"], "timeout")
