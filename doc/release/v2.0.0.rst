@@ -162,6 +162,9 @@ Bug fixes
   ordering; and ``ParameterCollection`` equality and backup restore for reshaped arrays.
 * ``plotMatrix`` leaves the caller's colormap alone, and the visualization dumpers return themselves from
   ``__enter__``.
+* Seven-character nuclide names (``NB100M1``, ``NB100M2``) were truncated to six bytes by the arrays that store and
+  look them up, so distinct metastable states collided on one key and their number densities overwrote each other.
+  Databases written with the old width still read and look up correctly.
 
 Performance
 ===========

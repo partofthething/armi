@@ -674,9 +674,11 @@ class Component(composites.Composite, metaclass=ComponentType):
         Numpy array of the requested nuclide number densities.
         """
         if isinstance(nucNames, (list, tuple, np.ndarray)):
-            byteNucs = np.asanyarray(nucNames, dtype="S6")
+            byteNucs = np.asanyarray(nucNames, dtype=_nucDirNuclideBases.NUCLIDE_NAME_DTYPE)
         else:
-            byteNucs = np.asanyarray([nucName.encode() for nucName in nucNames], dtype="S6")
+            byteNucs = np.asanyarray(
+                [nucName.encode() for nucName in nucNames], dtype=_nucDirNuclideBases.NUCLIDE_NAME_DTYPE
+            )
 
         # trivial case where nucNames is the full set of nuclides in the same order
         if np.array_equal(byteNucs, self.p.nuclides):
@@ -793,7 +795,7 @@ class Component(composites.Composite, metaclass=ComponentType):
 
         # change the densities
         if wipe:
-            self.p.nuclides = np.asanyarray(list(numberDensities.keys()), dtype="S6")
+            self.p.nuclides = np.asanyarray(list(numberDensities.keys()), dtype=_nucDirNuclideBases.NUCLIDE_NAME_DTYPE)
             self.p.numberDensities = np.array(list(numberDensities.values()))
         else:
             newNucs = []

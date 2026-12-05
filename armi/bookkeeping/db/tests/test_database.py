@@ -28,6 +28,7 @@ from armi.bookkeeping.db import _getH5File, database, loadOperator
 from armi.bookkeeping.db.database import Database
 from armi.bookkeeping.db.databaseInterface import DatabaseInterface
 from armi.bookkeeping.db.jaggedArray import JaggedArray
+from armi.nucDirectory import nuclideBases
 from armi.reactor import parameters
 from armi.reactor.excoreStructure import ExcoreCollection, ExcoreStructure
 from armi.reactor.grids import CoordinateLocation, MultiIndexLocation
@@ -1100,12 +1101,12 @@ class TestStaticDatabaseItems(unittest.TestCase):
         Database._applyComponentNumberDensitiesMigration(comps, unpacked)
 
         for comp, orig in zip(comps, unpacked):
-            expected_nucs = np.array(list(orig.keys()), dtype="S6")
+            expected_nucs = np.array(list(orig.keys()), dtype=nuclideBases.NUCLIDE_NAME_DTYPE)
             expected_nds = np.array(list(orig.values()), dtype=np.float64)
 
             # verify nuclide names and dtype
             self.assertTrue(np.array_equal(comp.p["nuclides"], expected_nucs))
-            self.assertEqual(comp.p["nuclides"].dtype, np.dtype("S6"))
+            self.assertEqual(comp.p["nuclides"].dtype, np.dtype(nuclideBases.NUCLIDE_NAME_DTYPE))
 
             # verify number densities and dtype
             self.assertTrue(np.allclose(comp.p["numberDensities"], expected_nds))

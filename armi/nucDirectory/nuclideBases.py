@@ -117,6 +117,13 @@ byMcc3IdEndfbVII1 = None
 byMcnpId = None
 byAAAZZZSId = None
 
+#: NumPy dtype for byte arrays of nuclide names, e.g. ``Component.p.nuclides``. A name is
+#: ``<symbol><A><state>`` — at most a 2-letter symbol, a 3-digit mass number and a 2-character
+#: metastable suffix (``M``, ``M2``, ``M3``), as in ``NB100M2`` — so 7 bytes holds every name the
+#: directory can produce. Narrower dtypes (the historical ``S6``) silently truncate those names,
+#: colliding distinct metastable states onto one key.
+NUCLIDE_NAME_DTYPE = "S7"
+
 # lookup table from https://t2.lanl.gov/nis/data/endf/endfvii-n.html
 BASE_ENDFB7_MAT_NUM = {
     "PM": 139,
@@ -1228,7 +1235,7 @@ class NuclideBases:
 
         Parameters
         ----------
-        nuclides : np.array, dtype="S6"
+        nuclides : np.array, dtype=NUCLIDE_NAME_DTYPE
             Starting array of nuclide names
         numberDensities : np.array, dtype=np.float64
             Starting array of number densities
