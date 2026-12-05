@@ -238,6 +238,20 @@ class TestComponentNDens(TestGeneralComponents):
         self.assertEqual(component.getNumberDensity("C"), 1.0)
         self.assertEqual(component.getNumberDensity("MN"), 0.58)
 
+    def test_metastableNuclideNamesSurvive(self):
+        """Seven-character nuclide names (metastable states) must not be truncated or collide.
+
+        Nuclide names run up to seven characters (e.g. ``NB100M2``: two-letter symbol, three-digit
+        mass number, two-character state). Storing them in a narrower dtype silently truncated the
+        name, so ``NB100M1`` and ``NB100M2`` collapsed onto one key and densities went missing.
+        """
+        component = self.component
+        component.setNumberDensities({"NB100M1": 1e-6, "NB100M2": 2e-6})
+        self.assertEqual(sorted(component.getNuclides()), ["NB100M1", "NB100M2"])
+        self.assertEqual(component.getNumberDensity("NB100M1"), 1e-6)
+        self.assertEqual(component.getNumberDensity("NB100M2"), 2e-6)
+        assert_equal(component.getNuclideNumberDensities(["NB100M1", "NB100M2"]), [1e-6, 2e-6])
+
     def test_setNullNumberDensity(self):
         """Test setting a composition's number density to nothing."""
         component = self.component

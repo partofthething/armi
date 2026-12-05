@@ -1817,7 +1817,9 @@ class Composite(ArmiObject):
 
         # encode once here rather than once per child
         if not isinstance(nucNames, np.ndarray):
-            nucNames = np.asanyarray([n.encode() if isinstance(n, str) else n for n in nucNames], dtype="S6")
+            nucNames = np.asanyarray(
+                [n.encode() if isinstance(n, str) else n for n in nucNames], dtype=nuclideBases.NUCLIDE_NAME_DTYPE
+            )
         nucDensForEachComp = np.array([c.getNuclideNumberDensities(nucNames) for c in self])  # c x n
         return volumes.dot(nucDensForEachComp) / totalVol
 

@@ -58,6 +58,7 @@ from armi.bookkeeping.db.layout import (
     replaceNonsenseWithNones,
 )
 from armi.bookkeeping.db.typedefs import Histories, History
+from armi.nucDirectory import nuclideBases
 from armi.physics.neutronics.settings import CONF_LOADING_FILE
 from armi.reactor import grids, parameters
 from armi.reactor.assemblies import Assembly
@@ -1418,11 +1419,11 @@ class Database:
 
         old format: dict[str: float]
         new format: two numpy arrays
-        - nuclides = np.array(dtype="S6")
+        - nuclides = np.array(dtype=NUCLIDE_NAME_DTYPE)
         - numberDensities = np.array(dtype=np.float64)
         """
         for c, ndensDict in zip(comps, unpackedData):
-            nuclides = np.array(list(ndensDict.keys()), dtype="S6")
+            nuclides = np.array(list(ndensDict.keys()), dtype=nuclideBases.NUCLIDE_NAME_DTYPE)
             numberDensities = np.array(list(ndensDict.values()), dtype=np.float64)
             c.p.nuclides = nuclides
             c.p.numberDensities = numberDensities
