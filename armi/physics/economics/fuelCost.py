@@ -13,6 +13,7 @@ Heavy metal other than uranium (plutonium, thorium) pays fabrication but no mate
 how much of it there is.
 """
 
+import functools
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 
@@ -400,9 +401,14 @@ class FuelCycleCost:
 
     # --- quantities ---
 
-    @property
+    @functools.cached_property
     def costs(self) -> list[FuelCost]:
-        """What each charge takes and costs, in ``charges`` order."""
+        """What each charge takes and costs, in ``charges`` order.
+
+        Cached: ``costFuel`` runs the enrichment optimization for every charge, and this is read
+        repeatedly (by ``cashFlows``, ``lcoeByCategory``, ``dischargeBurnup``, ...), often many times
+        over the same immutable instance while a report is built.
+        """
         return [costFuel(ch.groups, self.unitCosts) for ch in self.charges]
 
     @property

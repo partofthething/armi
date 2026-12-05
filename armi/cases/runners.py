@@ -195,10 +195,11 @@ class SuiteRunner:
             job.dependencies = [jobs[d] for d in case.dependencies if d in jobs]
 
         ordered: list[Job] = []
-        visiting = set()
+        seen: set = set()
+        visiting: set = set()
 
         def visit(job):
-            if job in ordered:
+            if job in seen:
                 return
             if job in visiting:
                 raise RuntimeError(f"Circular dependency through {job.title}")
@@ -207,6 +208,7 @@ class SuiteRunner:
                 visit(dep)
             visiting.discard(job)
             job.hash = _hashJob(job)
+            seen.add(job)
             ordered.append(job)
 
         for job in jobs.values():

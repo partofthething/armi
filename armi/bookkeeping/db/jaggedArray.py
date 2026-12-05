@@ -172,9 +172,12 @@ class JaggedArray:
         unpackedJaggedData: list[np.ndarray | None] = []
         shapeIndices = [i for i, x in enumerate(self.shapes) if sum(x) != 0]
         numElements = len(shapeIndices) + len(self.nones)
+        # a set of the None positions makes the membership test O(1); scanning the numpy array per
+        # element is O(n^2) for a parameter with many None objects (thousands of blocks, say)
+        nonePositions = set(self.nones.tolist())
         j = 0  # non-None element counter
         for i in range(numElements):
-            if i in self.nones:
+            if i in nonePositions:
                 unpackedJaggedData.append(None)
             else:
                 k = shapeIndices[j]

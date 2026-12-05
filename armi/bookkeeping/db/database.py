@@ -253,27 +253,17 @@ class Database:
         if not shutil.which("git"):
             # no git available. cannot check git info
             return unknown
-        repo_exists = (
-            subprocess.run(
-                ["git", "rev-parse", "--git-dir"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            ).returncode
-            == 0
-            and subprocess.run(
+        try:
+            # a single describe: it fails (non-zero) outside a repo, or with no tag to describe from,
+            # which is exactly when the hash is unknown -- no need for a separate rev-parse probe
+            commit_hash = subprocess.run(
                 ["git", "describe"],
-                stdout=subprocess.DEVNULL,
+                check=True,
+                stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
-            ).returncode
-            == 0
-        )
-        if repo_exists:
-            try:
-                commit_hash = subprocess.check_output(["git", "describe"])
-                return commit_hash.decode("utf-8").strip()
-            except Exception:
-                return unknown
-        else:
+            ).stdout
+            return commit_hash.decode("utf-8").strip()
+        except Exception:
             return unknown
 
     def close(self, completedSuccessfully=False):

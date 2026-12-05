@@ -281,13 +281,15 @@ class CaseSuite:
 
         nIssues = 0
 
-        refTitles = {c.title for c in self}
-        cmpTitles = {c.title for c in that}
+        # index by title once (O(n)) and walk the union in a stable order, rather than scanning the
+        # whole suite for every title (O(n^2)) in the arbitrary order a set iteration gives
+        refCases = {c.title: c for c in self}
+        cmpCases = {c.title: c for c in that}
         missingTitles = []
         tableResults = {}
-        for caseTitle in refTitles.union(cmpTitles):
-            refCase = next((c for c in self if c.title == caseTitle), None)
-            cmpCase = next((c for c in that if c.title == caseTitle), None)
+        for caseTitle in sorted(refCases.keys() | cmpCases.keys()):
+            refCase = refCases.get(caseTitle)
+            cmpCase = cmpCases.get(caseTitle)
             caseStatus = []
             for case in (refCase, cmpCase):
                 status = "Found"
