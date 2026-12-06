@@ -1649,8 +1649,8 @@ class Composite(ArmiObject):
         """Move to specific location in parent. Often in a grid."""
         if locator.grid.armiObject is not self.parent:
             raise ValueError(
-                f"Cannot move {self} to a location in  {locator.grid.armiObject}"
-                ", which is not its parent ({self.parent})."
+                f"Cannot move {self} to a location in {locator.grid.armiObject}, "
+                f"which is not its parent ({self.parent})."
             )
         self.spatialLocator = locator
 
