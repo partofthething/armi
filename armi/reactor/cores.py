@@ -545,8 +545,8 @@ class Core(composites.Composite):
 
         if spatialLocator is not None and spatialLocator in self.childrenByLocator:
             raise ValueError(
-                f"Cannot add {aName} because location {a.spatialLocator} is already filled by "
-                f"{self.childrenByLocator[a.spatialLocator]}."
+                f"Cannot add {aName} because location {spatialLocator} is already filled by "
+                f"{self.childrenByLocator[spatialLocator]}."
             )
 
         if spatialLocator is not None:
