@@ -197,6 +197,13 @@ Bug fixes
   rather than a copy, so adjusting the representative's inventory (gas removal, or a plugin) mutated a real block.
 * The ``envGroupNum`` setter accepted 52, which mapped to ``{`` rather than a letter and corrupted cross-section
   library keys and file names; negative values mapped below ``A``. Valid values are 0 to 51.
+* Smaller fixes: error messages that printed literal ``{...}`` placeholders or named the wrong variable;
+  ``Material.getProperty`` returning a stale value when a keyword argument changed at fixed temperature;
+  ``Setting.__copy__`` downgrading a subclass setting to its base class; an infinite prompt loop on end-of-input in
+  the interactive settings path; ``getBlockAtElevation`` returning no block at the core bottom, and ``getDim``
+  treating a legitimate ``0.0`` dimension as missing; ``getMfp``, the fast-flux group cutoff and the neutron-flux
+  renormalization raising a bare ``ZeroDivisionError`` or ``IndexError`` on degenerate input; and the results viewer
+  leaking its HDF5 handle when a database had no time nodes.
 
 Performance
 ===========
