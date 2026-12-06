@@ -185,6 +185,8 @@ Bug fixes
 * A job that ignores SIGTERM and is killed after the grace period exits 137 rather than 124, and the runners reported
   it as an ordinary failure. They now time the run and call 137 a timeout only when it ran into a requested limit, so
   an external kill (an OOM) is still reported as a failure.
+* A failed restore from the output cache deleted the entry it was restoring, so a not-yet-created destination
+  directory destroyed a good cache. The entry is validated before it is copied, and a partial restore is undone.
 
 Performance
 ===========
