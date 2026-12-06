@@ -680,6 +680,11 @@ class GlobalFluxResultMapper(interfaces.OutputReader):
             b.p.flux = sum(b.getMgFlux())
             currentCorePower += b.p.power
 
+        if currentCorePower == 0.0:
+            raise ValueError(
+                "Cannot renormalize the neutron flux: the core's current power is zero, so there is no "
+                "flux shape to scale. Run a flux solve, or check the energy generation constants, first."
+            )
         powerRatio = renormalizationCorePower / currentCorePower
         runLog.info(
             f"Renormalizing the neutron flux in {self.r.core:<s} by a factor of {powerRatio:<8.5e}, "
