@@ -936,9 +936,12 @@ class Assembly(composites.Composite):
         bottomOfBlock = 0.0
         for b in self:
             topOfBlock = bottomOfBlock + b.getHeight()
-            if (
-                topOfBlock > elevation or abs(topOfBlock - elevation) / elevation < 1e-10
-            ) and bottomOfBlock < elevation:
+            # an elevation at a block's top belongs to that block, not the one above; compare
+            # relative to the elevation, guarding the zero-elevation (core bottom) case
+            atTopOfBlock = topOfBlock > elevation or (
+                elevation != 0.0 and abs(topOfBlock - elevation) / abs(elevation) < 1e-10
+            )
+            if atTopOfBlock and bottomOfBlock <= elevation:
                 return b
             bottomOfBlock = topOfBlock
         return None
