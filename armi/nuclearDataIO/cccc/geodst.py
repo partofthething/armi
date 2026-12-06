@@ -149,8 +149,8 @@ class GeodstStream(cccc.StreamWithDataContainer):
             #. Based on the geometry type (``IGOM``), one of following records
                are read/written:
 
-                * Slab (1), cylinder (3), or sphere (3): Read/write 1-D coarse
-                  mesh boundaries and fine mesh intervals.
+                * Slab, cylinder, sphere and the other 1-D geometries (IGOM 1-5): Read/write
+                  1-D coarse mesh boundaries and fine mesh intervals.
                 * X-Y (6), R-Z (7), Theta-R (8), uniform triangular (9),
                   hexagonal (10), or R-Theta (11): Read/write 2-D coarse mesh
                   boundaries and fine mesh intervals.
@@ -173,7 +173,9 @@ class GeodstStream(cccc.StreamWithDataContainer):
         self._rwFileID()
         self._rw1DRecord()
         geomType = self._metadata["IGOM"]
-        if 0 > geomType >= 3:
+        # the coarse-mesh record carries the I-direction mesh for every 1-D geometry (IGOM 1-5),
+        # adds the J-direction for the 2-D geometries (6-11) and the K-direction for the 3-D ones
+        if 0 < geomType < 6:
             self._rw2DRecord()
         elif 6 <= geomType <= 11:
             self._rw3DRecord()
