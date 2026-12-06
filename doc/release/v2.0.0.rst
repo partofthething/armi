@@ -179,6 +179,9 @@ Bug fixes
 * Database comparison skipped string datasets entirely, so two databases differing only in ``xsType`` or labels
   compared as equal.
 * ``getCycleNodeAtTime`` assumed HDF5 key order is time order instead of sorting by the times.
+* Tight coupling on a 2-D value (a numpy array, or a list of tuples) now converges on the largest per-row deviation.
+  It was mis-measured as one-dimensional before, so convergence used the matrix spectral norm (largest singular value)
+  of the whole difference; a tolerance tuned to that may need revisiting.
 
 Performance
 ===========
