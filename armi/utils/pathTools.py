@@ -122,7 +122,7 @@ def importCustomPyModule(modulePath):
     """
     modulePath = pathlib.Path(modulePath)
     if not modulePath.exists() or not modulePath.is_file():
-        raise OSError(r"Cannot import module from the given path: `{modulePath}`")
+        raise OSError(f"Cannot import module from the given path: `{modulePath}`")
     _dir, moduleName = os.path.split(modulePath)
     moduleName = os.path.splitext(moduleName)[0]  # take off the extension
     spec = importlib.util.spec_from_file_location(moduleName, modulePath)
