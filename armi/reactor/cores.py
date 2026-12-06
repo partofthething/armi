@@ -1055,11 +1055,12 @@ class Core(composites.Composite):
 
         Notes
         -----
-        The blocksByName structure must be up to date for this to work properly.
+        The blocksByName structure must be up to date for this to work properly. If it is missing
+        or stale, it is regenerated and the lookup retried once.
         """
         try:
             return self.blocksByName[name]
-        except AttributeError:
+        except (AttributeError, KeyError):
             self._genBlocksByName()
             return self.blocksByName[name]
 
