@@ -97,5 +97,7 @@ def gasConductivityCorrection(tempInC: float, porosity: float, morphology: int =
         chi = (1.0 - porosity) ** ((3.0 / 2.0) * epsilon)
     elif morphology == 4:
         chi = (1.0 - porosity) / (1.0 + 1.5 * porosity)
+    else:
+        raise ValueError(f"Unknown fuel pore morphology {morphology}; expected an integer from 0 to 4.")
 
     return chi
