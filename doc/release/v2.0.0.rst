@@ -168,6 +168,8 @@ Bug fixes
 * ``Core.getFuelBottomHeight`` raises on a core with no fuel rather than returning a misleading height.
 * The GEODST 1-D coarse-mesh record was never read for any geometry, because its guard was a chained comparison that
   is false for every integer; it is now read for the geometries the DIF3D GEODST layout says it covers.
+* Cross-section libraries that differed only in their neutron velocities compared as equal: the comparison asked for
+  a plural attribute name that does not exist, so both sides read as missing. It compares the velocities now.
 
 Performance
 ===========

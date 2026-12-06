@@ -67,7 +67,7 @@ def compareLibraryNeutronEnergies(lib1, lib2, tolerance=0.0):
     """Compare the neutron velocities and energy upper bounds for two libraries."""
     equals = True
     equals &= compareXSLibraryAttribute(lib1, lib2, "neutronEnergyUpperBounds", tolerance)
-    equals &= compareXSLibraryAttribute(lib1, lib2, "neutronVelocities", tolerance)
+    equals &= compareXSLibraryAttribute(lib1, lib2, "neutronVelocity", tolerance)
     return equals
 
 
