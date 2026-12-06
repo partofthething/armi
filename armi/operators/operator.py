@@ -470,6 +470,7 @@ class Operator:
             )
         else:
             self._convergenceSummary = collections.defaultdict(list)
+            converged = False
             for coupledIteration in range(self.cs[CONF_TIGHT_COUPLING_MAX_ITERS]):
                 self.r.core.p.coupledIteration = coupledIteration + 1
                 converged = self.interactAllCoupled(coupledIteration)
@@ -482,9 +483,11 @@ class Operator:
                     f" The maximum number of iterations, {self.cs[CONF_TIGHT_COUPLING_MAX_ITERS]}, was reached."
                 )
         if writeDB:
-            # database has not yet been written, so we need to write it.
+            # database has not yet been written, so we need to write it. As in _mainOperate, only an
+            # interface that is present and enabled can write (otherwise initDB never ran for it).
             dbi = self.getInterface("database")
-            dbi.writeDBEveryNode()
+            if dbi is not None and dbi.enabled():
+                dbi.writeDBEveryNode()
 
     def _interactAll(self, interactionName, activeInterfaces, *args):
         """
