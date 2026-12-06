@@ -226,13 +226,13 @@ class TightCoupler:
         return converged
 
     @staticmethod
-    def getListDimension(listToCheck: list, dim: int = 1) -> int:
-        """Return the dimension of a python list.
+    def getListDimension(listToCheck: list | tuple | np.ndarray, dim: int = 1) -> int:
+        """Return the dimension of a nested list, tuple or array.
 
         Parameters
         ----------
-        listToCheck: list
-            the supplied python list to have its dimension returned
+        listToCheck: list | tuple | np.ndarray
+            the supplied (possibly nested) list, tuple or array to have its dimension returned
         dim: int, optional
             the dimension of the list
 
@@ -241,11 +241,12 @@ class TightCoupler:
         dim, int
             the dimension of the list. Typically 1, 2, or 3 but can be arbitrary order, N.
         """
-        for v in listToCheck:
-            if isinstance(v, list):
-                dim += 1
-                dim = TightCoupler.getListDimension(v, dim)
-            break
+        # inspect just the first element to see if it nests; tuples and numpy arrays nest too, not
+        # only lists (the old check missed them, so a 2-D array measured as 1-D)
+        first = next(iter(listToCheck), None)
+        if isinstance(first, (list, tuple, np.ndarray)):
+            dim += 1
+            dim = TightCoupler.getListDimension(first, dim)
         return dim
 
 

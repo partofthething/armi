@@ -16,6 +16,8 @@
 
 import unittest
 
+import numpy as np
+
 from armi import interfaces, settings
 
 
@@ -151,3 +153,8 @@ class TestTightCoupler(unittest.TestCase):
         self.assertEqual(interfaces.TightCoupler.getListDimension(a), 2)
         a = [[[1, 2, 3]]]
         self.assertEqual(interfaces.TightCoupler.getListDimension(a), 3)
+        # tuples and numpy arrays nest too, not only lists: a 2-D array is 2-D, so isConverged
+        # reduces it per row (the infinity norm of the row norms), not as one flat vector
+        self.assertEqual(interfaces.TightCoupler.getListDimension(((1, 2), (3, 4))), 2)
+        self.assertEqual(interfaces.TightCoupler.getListDimension(np.zeros((3, 4))), 2)
+        self.assertEqual(interfaces.TightCoupler.getListDimension(np.zeros((3, 4, 5))), 3)
