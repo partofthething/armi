@@ -34,7 +34,12 @@ jobs:
         with:
           python-version: '3.14'
       - name: Setup Graphviz
-        uses: ts-graphviz/setup-graphviz@v2.0.2
+        # ts-graphviz/setup-graphviz still declares node20 as of v2.0.3, which GitHub now
+        # force-runs on node24 and warns about; install the package directly instead.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y graphviz
+          dot -V
       - name: Build HTML docs
         env:
           GH_TOKEN: ${{ github.token }}
