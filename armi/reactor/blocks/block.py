@@ -1416,7 +1416,13 @@ class Block(composites.Composite):
         """
         lib = self.core.lib
         flux = self.getMgFlux(gamma=gamma)
-        flux = [fi / max(flux) for fi in flux]
+        maxFlux = max(flux)
+        if maxFlux <= 0.0:
+            raise ValueError(
+                f"Cannot compute the mean free path of {self} without a non-zero flux; "
+                "run a neutronics solve (or supply flux) first."
+            )
+        flux = [fi / maxFlux for fi in flux]
         mfpNumerator = np.zeros(len(flux))
         absMfpNumerator = np.zeros(len(flux))
         transportNumerator = np.zeros(len(flux))
