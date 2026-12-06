@@ -809,10 +809,10 @@ class SlabComponentsAverageBlockCollection(BlockCollection):
         """Move the lattice component to the end of the components list."""
         latticeComponents = [c for c in block if c.isLatticeComponent()]
         components = [c for c in reversed(block) if not c.isLatticeComponent()]
-        if len(latticeComponents) > 1:
+        if len(latticeComponents) != 1:
             raise ValueError(
-                f"Block {block} contains multiple `lattice` components: {latticeComponents}. Remove the additional "
-                "lattice components in the reactor blueprints."
+                f"Block {block} must contain exactly one `lattice` component to be reordered, but it has "
+                f"{len(latticeComponents)}: {latticeComponents}. Check the reactor blueprints."
             )
         components.append(latticeComponents[0])
         return components
