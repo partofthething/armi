@@ -2076,7 +2076,7 @@ class TestBlockEnergyDepositionConstants(unittest.TestCase):
         self.assertEqual(mock_method.call_count, 1)
         # set core.lib to None and get RuntimeError
         self.block.core.lib = None
-        with self.assertRaises(RuntimeError):
+        with self.assertRaisesRegex(RuntimeError, "fission energy generation"):
             # fails because this test reactor does not have a cross-section library
             _x = self.block.getFissionEnergyGenerationConstants()
 
@@ -2088,7 +2088,7 @@ class TestBlockEnergyDepositionConstants(unittest.TestCase):
         self.assertEqual(mock_method.call_count, 1)
         # set core.lib to None and get RuntimeError
         self.block.core.lib = None
-        with self.assertRaises(RuntimeError):
+        with self.assertRaisesRegex(RuntimeError, "capture energy generation"):
             # fails because this test reactor does not have a cross-section library
             _x = self.block.getCaptureEnergyGenerationConstants()
 
@@ -2100,7 +2100,7 @@ class TestBlockEnergyDepositionConstants(unittest.TestCase):
         self.assertEqual(mock_method.call_count, 1)
         # set core.lib to None and get RuntimeError
         self.block.core.lib = None
-        with self.assertRaises(RuntimeError):
+        with self.assertRaisesRegex(RuntimeError, "neutron energy deposition"):
             _x = self.block.getNeutronEnergyDepositionConstants()
 
     @patch.object(xsCollections, "computeGammaEnergyDepositionConstants")
@@ -2111,7 +2111,7 @@ class TestBlockEnergyDepositionConstants(unittest.TestCase):
         self.assertEqual(mock_method.call_count, 1)
         # set core.lib to None and get RuntimeError
         self.block.core.lib = None
-        with self.assertRaises(RuntimeError):
+        with self.assertRaisesRegex(RuntimeError, "gamma energy deposition"):
             # fails because this test reactor does not have a cross-section library
             _x = self.block.getGammaEnergyDepositionConstants()
 
