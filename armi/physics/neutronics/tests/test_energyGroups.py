@@ -65,3 +65,18 @@ class TestEnergyGroups(unittest.TestCase):
         group, frac = energyGroups.getFastFluxGroupCutoff([100002, 100001, 100000, 99999, 0])
 
         self.assertListEqual([group, frac], [2, 0])
+
+    def test_getFastFluxGroupCutoffDegenerate(self):
+        """A structure that does not straddle the fast-flux threshold must raise, not index from
+        the end of the list and hand back a nonsense group and fraction.
+        """
+        threshold = 100000.0
+        # no bound below the threshold (a FastFlux-only structure ends at the threshold itself)
+        with self.assertRaises(ValueError):
+            energyGroups.getFastFluxGroupCutoff([2.0e7, threshold])
+        # a single point cannot bracket the threshold
+        with self.assertRaises(ValueError):
+            energyGroups.getFastFluxGroupCutoff([2.0e7])
+        # the top bound is already below the threshold, so there is nothing above it to split
+        with self.assertRaises(ValueError):
+            energyGroups.getFastFluxGroupCutoff([threshold / 2.0, threshold / 4.0])

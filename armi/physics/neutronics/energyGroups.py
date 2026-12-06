@@ -52,7 +52,17 @@ def getFastFluxGroupCutoff(eGrpStruc):
             gThres = g
             break
 
+    if gThres < 1:
+        # need a bound above and below the threshold to name the group and split it; without one
+        # (e.g. a FastFlux-only structure) the indexing below would silently wrap around the list
+        raise ValueError(
+            f"The fast flux threshold ({FAST_FLUX_THRESHOLD_EV} eV) is not bracketed by the group "
+            f"structure {eGrpStruc}; at least two bounds must straddle it."
+        )
+
     dE = eGrpStruc[gThres - 1] - eGrpStruc[gThres]  # eV
+    if dE == 0:
+        raise ValueError(f"The group structure {eGrpStruc} has two equal bounds around the fast flux threshold.")
     fastFluxFracInG = (eGrpStruc[gThres - 1] - FAST_FLUX_THRESHOLD_EV) / dE
 
     return gThres - 1, fastFluxFracInG
