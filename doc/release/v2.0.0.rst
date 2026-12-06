@@ -195,6 +195,8 @@ Bug fixes
   composition; models with mixed-volume groups may now produce slightly different cross sections.
 * The average-burnup representative block was given the first candidate block's actual fission-product collection
   rather than a copy, so adjusting the representative's inventory (gas removal, or a plugin) mutated a real block.
+* The ``envGroupNum`` setter accepted 52, which mapped to ``{`` rather than a letter and corrupted cross-section
+  library keys and file names; negative values mapped below ``A``. Valid values are 0 to 51.
 
 Performance
 ===========
