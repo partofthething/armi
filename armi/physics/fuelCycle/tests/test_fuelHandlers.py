@@ -1241,6 +1241,21 @@ class TestFuelHandler(FuelHandlerTestHelper):
 
         aList4 = fh._getAssembliesInRings([0, 1, 2], Flags.FUEL, False, None, True)
         self.assertEqual(len(aList4), 3)
+        # each ring gets its own list (not one shared, growing list aliased by every ring), and
+        # the rings stay disjoint: an assembly belongs to exactly one circular ring
+        self.assertEqual(len({id(ring) for ring in aList4}), 3)
+        seen = set()
+        for ring in aList4:
+            self.assertTrue(all(a.hasFlags(Flags.FUEL) for a in ring))
+            for a in ring:
+                self.assertNotIn(id(a), seen, f"assembly {a} appears in more than one ring")
+                seen.add(id(a))
+
+        # the SFP is not a set of circular rings, but the result must still be a list of lists
+        sfpList = fh._getAssembliesInRings(["SFP"], Flags.FUEL, False, None, True)
+        self.assertEqual(len(sfpList), 1)
+        self.assertIsInstance(sfpList[0], list)
+        self.assertEqual(len(sfpList[0]), len(self.r.excore["sfp"]))
 
 
 class TestFuelPlugin(unittest.TestCase):
