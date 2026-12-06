@@ -534,15 +534,20 @@ class SlurmRunner(SuiteRunner):
             f.write('exec bash "${scripts[$SLURM_ARRAY_TASK_ID]}"\n')
         timeouts = [c["timeout"] for c in commands if c["timeout"]]
         runLog.important(f"Submitting {len(commands)} commands as a Slurm job array, {self.maxWorkers} at a time")
-        self._sbatch(
-            arrayScript,
-            [
-                f"--array=0-{len(commands) - 1}%{self.maxWorkers}",
-                f"--job-name={os.path.basename(arrayDir)}",
-                f"--output={os.path.join(arrayDir, 'slurm-%A_%a.out')}",
-            ],
-            max(timeouts) if len(timeouts) == len(commands) else None,
-        )
+        try:
+            self._sbatch(
+                arrayScript,
+                [
+                    f"--array=0-{len(commands) - 1}%{self.maxWorkers}",
+                    f"--job-name={os.path.basename(arrayDir)}",
+                    f"--output={os.path.join(arrayDir, 'slurm-%A_%a.out')}",
+                ],
+                max(timeouts) if len(timeouts) == len(commands) else None,
+            )
+        finally:
+            # sbatch --wait has returned, so the scheduler has read the array script; do not litter
+            # the (shared) case directory with one of these per run
+            os.remove(arrayScript)
         return [self._exitCode(d) for d in directories]
 
     def _sbatch(self, script: str, extra: list[str], timeout: float | None) -> int:
