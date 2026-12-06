@@ -170,6 +170,8 @@ Bug fixes
   is false for every integer; it is now read for the geometries the DIF3D GEODST layout says it covers.
 * Cross-section libraries that differed only in their neutron velocities compared as equal: the comparison asked for
   a plural attribute name that does not exist, so both sides read as missing. It compares the velocities now.
+* Cross-section libraries that differed only in their higher-order scatter matrices compared as equal: the comparison
+  iterated the ``{order: matrix}`` mapping's keys rather than the matrices. It compares the matrices now.
 
 Performance
 ===========
