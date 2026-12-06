@@ -280,13 +280,15 @@ class GeodstStream(cccc.StreamWithDataContainer):
         if self._data.fineMeshRegions is None:
             # initialize all-zeros here before reading now that we
             # have the matrix dimension metadata available.
+            # int32 to match coarseMeshRegions and the on-file width; int16 would
+            # silently wrap region numbers above 32767 in a detailed (pin-level) core.
             self._data.fineMeshRegions = np.zeros(
                 (
                     self._metadata["NINTI"],
                     self._metadata["NINTJ"],
                     self._metadata["NINTK"],
                 ),
-                dtype=np.int16,
+                dtype=np.int32,
             )
         for ki in range(self._metadata["NINTK"]):
             with self.createRecord() as record:
