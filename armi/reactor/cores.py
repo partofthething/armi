@@ -2142,18 +2142,25 @@ class Core(composites.Composite):
         -------
         lowestFuelHeightInCm : float
             The height (cm) of the lowest fuel in this core model.
+
+        Raises
+        ------
+        ValueError
+            If the core holds no fuel at all, so there is no fuel bottom to report.
         """
-        lowestFuelHeightInCm = self[0].getHeight()
-        fuelBottoms = []
+        lowestFuelHeightInCm = float("inf")
         for a in self.getAssemblies(Flags.FUEL):
             fuelHeightInCm = 0.0
+            hasFuelBlock = False
             for b in a:
                 if b.hasFlags(Flags.FUEL):
+                    hasFuelBlock = True
                     break
                 fuelHeightInCm += b.getHeight()
-            if fuelHeightInCm < lowestFuelHeightInCm:
+            if hasFuelBlock and fuelHeightInCm < lowestFuelHeightInCm:
                 lowestFuelHeightInCm = fuelHeightInCm
-            fuelBottoms.append(fuelHeightInCm)
+        if lowestFuelHeightInCm == float("inf"):
+            raise ValueError("The core has no fuel, so it has no fuel bottom height.")
         return lowestFuelHeightInCm
 
     def processLoading(self, cs, dbLoad: bool = False):

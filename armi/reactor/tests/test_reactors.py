@@ -437,6 +437,13 @@ class TestHexReactor(TestReactor):
 
         self.assertEqual(fuelBottomHeightInCm, fuelBottomHeightRef)
 
+    def test_getFuelBottomHeightNoFuel(self):
+        """A core with no fuel has no fuel bottom to report, rather than a misleading float."""
+        for a in self.r.core:
+            a.p.flags = a.p.flags & ~Flags.FUEL
+        with self.assertRaises(ValueError):
+            self.r.core.getFuelBottomHeight()
+
     def test_isPickleable(self):
         loaded = pickle.loads(pickle.dumps(self.r))
 
