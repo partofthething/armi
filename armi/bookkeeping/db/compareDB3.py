@@ -430,8 +430,13 @@ def _diffSimpleData(ref: h5py.Dataset, src: h5py.Dataset, diffResults: DiffResul
         mean = (srcData + refData) / 2.0
         diff = (srcData - refData) / mean
     except TypeError:
-        # Strings are persnickety
+        # Strings are persnickety: numpy will not subtract them, so compare for equality instead
+        # of silently skipping them (xsType, labels and names are strings and must be compared)
         if src.dtype.kind == ref.dtype.kind and src.dtype.kind in {"U", "S"}:
+            diff = np.atleast_1d(srcData != refData).astype(float)
+            if diff.size:
+                absMean = np.mean(diff)
+                diffResults.addDiff(compName, paramName, absMean, absMean, np.max(diff))
             return
         runLog.error(f"Failed to compare {paramName} in {compName}")
         runLog.error(f"source: {src}")
