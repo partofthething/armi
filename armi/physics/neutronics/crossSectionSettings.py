@@ -531,8 +531,8 @@ class XSModelingOptions:
 
     @property
     def envGroup(self):
-        """Return the single-char burnup group indicator."""
-        return self.xsID[1]
+        """Return the single-char burnup group indicator, empty for a one-character xsID."""
+        return self.xsID[1] if len(self.xsID) > 1 else ""
 
     @property
     def xsIsPregenerated(self):
