@@ -193,6 +193,8 @@ Bug fixes
   burnup × volume, so a cross-section group holding blocks of different volumes could pick a large
   low-burnup block as its "median" and generate that group's cross sections from the wrong
   composition; models with mixed-volume groups may now produce slightly different cross sections.
+* The average-burnup representative block was given the first candidate block's actual fission-product collection
+  rather than a copy, so adjusting the representative's inventory (gas removal, or a plugin) mutated a real block.
 
 Performance
 ===========

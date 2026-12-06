@@ -365,7 +365,10 @@ class AverageBlockCollection(BlockCollection):
         """Generate a block that best represents all blocks in group."""
         newBlock = self._getNewBlock()
         lfpCollection = self._getLFP()
-        newBlock.setLumpedFissionProducts(lfpCollection)
+        # duplicate it: the representative block's LFPs get adjusted (gas removal, or a plugin
+        # editing them), and sharing the first candidate block's actual collection would mutate
+        # that real block's inventory. The Median path copies for the same reason.
+        newBlock.setLumpedFissionProducts(lfpCollection.duplicate() if lfpCollection else lfpCollection)
         # check if components are similar
         if self._performAverageByComponent():
             # set number densities and temperatures on a component basis
