@@ -320,7 +320,7 @@ class IORecord:
 
 class BinaryRecordReader(IORecord):
     """
-    Writes a single CCCC record in binary format.
+    Reads a single CCCC record in binary format.
 
     Notes
     -----
@@ -417,9 +417,9 @@ class BinaryRecordReader(IORecord):
 
 class BinaryRecordWriter(IORecord):
     """
-    Reads a single CCCC record in binary format.
+    Writes a single CCCC record in binary format.
 
-    Reads binary information sequentially.
+    Writes binary information sequentially.
     """
 
     def __init__(self, stream, hasRecordBoundaries=True):
@@ -456,8 +456,8 @@ class BinaryRecordWriter(IORecord):
         return IORecord.rwBool(self, val)
 
     def rwLong(self, val):
-        """Reads an integer value from the binary stream."""
-        self.byteCount += self._longSize
+        """Writes an integer value to the binary stream."""
+        self.numBytes += self._longSize
         self.data.append(struct.pack("q", val))
         return val
 

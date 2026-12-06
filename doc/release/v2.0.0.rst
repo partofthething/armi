@@ -172,6 +172,8 @@ Bug fixes
   a plural attribute name that does not exist, so both sides read as missing. It compares the velocities now.
 * Cross-section libraries that differed only in their higher-order scatter matrices compared as equal: the comparison
   iterated the ``{order: matrix}`` mapping's keys rather than the matrices. It compares the matrices now.
+* ``BinaryRecordWriter.rwLong`` incremented the reader's byte counter instead of the writer's, so the record length
+  packed into a CCCC file was wrong.
 
 Performance
 ===========
