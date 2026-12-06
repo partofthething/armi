@@ -760,14 +760,15 @@ class FuelHandler:
         exclusions = set(exclusions)
 
         if circularRingFlag:
-            assemListTmp = []
-            assemListTmp2 = []
             if ringList[0] == "SFP":
-                # kind of a hack for now. Need the capability.
-                assemblyList = sfpAssems
+                # kind of a hack for now. Need the capability. The SFP is not a set of circular
+                # rings, so its assemblies go in the first (SFP) slot, still as a list of lists
+                # like every other ring.
+                assemblyList[0] = sfpAssems
             else:
                 for i, ringNumber in enumerate(ringList):
                     assemListTmp = self.r.core.getAssembliesInCircularRing(ringNumber, typeSpec, exactType, exclusions)
+                    assemListTmp2 = []
                     for a in assemListTmp:
                         if a in exclusions:
                             continue
