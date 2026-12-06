@@ -119,8 +119,7 @@ class BlockConverter:
                     matchedDimension = True
                 if not matchedDimension:
                     errorMsg = (
-                        f"Cannot merge negative-area component {solute} into {solvent} "
-                        "without the two being linked."
+                        f"Cannot merge negative-area component {solute} into {solvent} without the two being linked."
                     )
                     runLog.error(errorMsg)
                     raise ValueError(errorMsg)

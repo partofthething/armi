@@ -267,8 +267,7 @@ def filterNuclideList(nuclideVector, nuclides):
     # filter and an empty nuclide list matches nothing (and so removes every entry below)
     if firstKey is not None and nuclides and not isinstance(firstKey, type(nuclides[0])):
         raise ValueError(
-            f"nuclide vector is indexed by {firstKey.__class__} whereas the nuclides list is "
-            f"{nuclides[0].__class__}"
+            f"nuclide vector is indexed by {firstKey.__class__} whereas the nuclides list is {nuclides[0].__class__}"
         )
 
     for nucName in list(nuclideVector.keys()):
