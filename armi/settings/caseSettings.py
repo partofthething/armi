@@ -101,7 +101,7 @@ class Settings:
     @property
     def inputDirectory(self):
         """Getter for settings file path."""
-        if self.path is None:
+        if not self.path:
             return os.getcwd()
         return os.path.dirname(self.path)
 
