@@ -878,6 +878,7 @@ class UniformMeshGeometryConverter(GeometryConverter):
                     label="Block reaction rate calculation skipped due to insufficient multi-group flux data.",
                 )
 
+    @staticmethod
     def clearStateOnAssemblies(assems, blockParamNames=None, cache=True):
         """
         Clears the parameter state of blocks for a list of assemblies.
