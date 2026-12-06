@@ -740,7 +740,8 @@ class FuelHandler:
         assemblyList : list
             List of assemblies in each ring of the ringList. [[a1,a2,a3],[a4,a5,a6,a7],...]
         """
-        if "SFP" in ringList and self.r.excore.get("sfp") is None:
+        sfpSystem = self.r.excore.get("sfp")
+        if "SFP" in ringList and sfpSystem is None:
             sfpAssems = []
             runLog.warning(
                 f"{self} can't pull from SFP; no SFP is attached to the reactor {self.r}."
@@ -748,7 +749,8 @@ class FuelHandler:
                 f"or otherwise instantiate a SpentFuelPool object as r.excore['sfp']"
             )
         else:
-            sfpAssems = list(self.r.excore["sfp"])
+            # asking for a plain ring on a reactor with no SFP is not an error: an empty list, not a KeyError
+            sfpAssems = list(sfpSystem) if sfpSystem is not None else []
 
         assemblyList = [[] for _i in range(len(ringList))]  # empty lists for each ring
         if exclusions is None:

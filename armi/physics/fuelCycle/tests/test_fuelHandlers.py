@@ -1257,6 +1257,17 @@ class TestFuelHandler(FuelHandlerTestHelper):
         self.assertIsInstance(sfpList[0], list)
         self.assertEqual(len(sfpList[0]), len(self.r.excore["sfp"]))
 
+    def test_getAssembliesInRingsWithoutSfp(self):
+        """Asking for a plain ring on a reactor with no spent fuel pool must not raise KeyError.
+
+        The SFP is only consulted when "SFP" is among the requested rings; the code used to index
+        ``excore["sfp"]`` unconditionally, which crashed on a reactor that has no SFP at all.
+        """
+        fh = fuelHandlers.FuelHandler(self.o)
+        self.r.excore.pop("sfp", None)
+        aList = fh._getAssembliesInRings([1, 2], Flags.FUEL, False, None, False)
+        self.assertEqual(len(aList), 2)
+
 
 class TestFuelPlugin(unittest.TestCase):
     """Tests that make sure the plugin is being discovered well."""
