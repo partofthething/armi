@@ -297,7 +297,9 @@ class IORecord:
         """
         fortranShape = list(reversed(shape))
         if contents is None or contents.size == 0:
-            contents = np.empty(fortranShape)
+            # zeros, not empty: on the write path func packs whatever is here, so uninitialized
+            # memory would go straight into the file as garbage. Zeros are deterministic.
+            contents = np.zeros(fortranShape)
         for index in itertools.product(*[range(ii) for ii in shape]):
             fortranIndex = tuple(reversed(index))
             contents[fortranIndex] = func(contents[fortranIndex])
