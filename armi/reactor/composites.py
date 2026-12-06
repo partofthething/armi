@@ -1912,7 +1912,11 @@ class Composite(ArmiObject):
         numberDensities : dict
             nucName: ndens pairs.
         """
-        children, volFracs = zip(*self.getVolumeFractions())
+        volumeFractions = self.getVolumeFractions()
+        if not volumeFractions:
+            # no children to distribute the densities onto (e.g. a block still under construction)
+            return
+        children, volFracs = zip(*volumeFractions)
 
         # Map each nuclide to the indices of the "active" children containing it in a single pass,
         # rather than scanning every child for every nuclide.
