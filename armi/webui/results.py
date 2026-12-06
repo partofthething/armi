@@ -596,20 +596,23 @@ class ResultsDatabase:
                 continue
             attrs = dataset.attrs
             perInstance = isPerInstance(param, group[typeName])
+            # a per-instance dataset already holds one number per object, so a requested index/reduce
+            # does not apply to it; keep them for the types that do. Use locals, not the parameters,
+            # or a per-instance type would clobber index/reduce for every later type in the call.
+            useIndex, useReduce = (None, None) if perInstance else (index, reduce)
             if perInstance:
                 # One number per object: the mean of its instances.
                 data = np.array([np.nan if v is None or not len(v) else float(np.mean(v)) for v in perObject(dataset)])
-                index = reduce = None
             else:
                 data = dataset[()]
             if attrs.get("jagged", False) and not perInstance:
                 continue
             if data.ndim > 1:
                 data = data.reshape(data.shape[0], -1)
-                if index is not None:
-                    data = data[:, int(index)] if int(index) < data.shape[1] else np.full(data.shape[0], np.nan)
+                if useIndex is not None:
+                    data = data[:, int(useIndex)] if int(useIndex) < data.shape[1] else np.full(data.shape[0], np.nan)
                 else:
-                    data = {"sum": np.sum, "mean": np.mean, "min": np.min}.get(reduce, np.max)(data, axis=1)
+                    data = {"sum": np.sum, "mean": np.mean, "min": np.min}.get(useReduce, np.max)(data, axis=1)
             data = data.astype(np.float64)
             if attrs.get("nones", False):
                 data[np.abs(data) > 1e300] = np.nan
