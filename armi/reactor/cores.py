@@ -1901,12 +1901,15 @@ class Core(composites.Composite):
         zIndex : int
             The axial index (beginning with 0) of the mesh node containing the given height.
         """
-        for zi, currentHeightCm in enumerate(self.p.axialMesh[1:]):
+        mesh = self.p.axialMesh
+        if len(mesh) < 2:
+            raise ValueError(
+                f"The value {heightCm} cm is not within range of the reactor axial mesh, which has no extent"
+            )
+        for zi, currentHeightCm in enumerate(mesh[1:]):
             if currentHeightCm >= heightCm:
                 return zi
-        raise ValueError(
-            f"The value {heightCm} cm is not within range of the reactor axial mesh with max {currentHeightCm}"
-        )
+        raise ValueError(f"The value {heightCm} cm is not within range of the reactor axial mesh with max {mesh[-1]}")
 
     def addMoreNodes(self, meshList):
         """Add additional mesh points in the the meshList so that the ratio of mesh sizes does not vary too fast."""
