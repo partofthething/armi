@@ -44,6 +44,7 @@ Use::
         cache.store(key, [os.path.join(workDir, "deck.out")], name="deck")
 """
 
+import contextlib
 import functools
 import hashlib
 import json
@@ -214,7 +215,9 @@ class OutputCache:
         Copy the outputs filed under ``key`` into ``destination``, named for the asking run, and return their paths.
 
         None if there is no such entry, or if it is damaged (an output missing or not matching the manifest), in which
-        case it is removed so that the next run files a good one.
+        case it is removed so that the next run files a good one. Also None if restoring it into ``destination`` fails
+        -- an unwritable destination, or another process sharing the cache removing the entry mid-copy -- in which case
+        the partial copies are undone and the entry is left intact for another run.
         """
         manifest = self.manifest(key)
         if manifest is None:
@@ -232,14 +235,25 @@ class OutputCache:
             shutil.rmtree(entry, ignore_errors=True)
             return None
 
-        # the entry is good, so restore it into the destination (creating it if needed); a failure
-        # here is the caller's destination, not the cache, so the entry is left intact
-        os.makedirs(destination, exist_ok=True)
+        # the entry is good, so restore it into the destination (creating it if needed). A failure here is not
+        # the cache's fault, so undo the partial copies and report no result rather than raising; the entry itself
+        # is left for another run (a concurrent removal has already taken it, and an unwritable destination says
+        # nothing about the entry's health).
         restored = []
-        for stored in manifest["outputs"]:
-            target = os.path.join(destination, denormalize(stored, name))
-            _copy(os.path.join(entry, stored), target, lambda text: denormalize(text, name))
-            restored.append(target)
+        try:
+            os.makedirs(destination, exist_ok=True)
+            for stored in manifest["outputs"]:
+                target = os.path.join(destination, denormalize(stored, name))
+                # record the target before copying, so a failure part-way through the write (disk
+                # full, say) still removes the truncated file it left behind
+                restored.append(target)
+                _copy(os.path.join(entry, stored), target, lambda text: denormalize(text, name))
+        except OSError as error:
+            runLog.warning(f"Could not restore cache entry {entry} into {destination}: {error}")
+            for target in restored:
+                with contextlib.suppress(OSError):
+                    os.remove(target)
+            return None
         runLog.info(f"Restored {len(restored)} outputs from {entry}")
         return restored
 

@@ -85,6 +85,23 @@ class TestOutputCache(unittest.TestCase):
         self.assertIsNone(self.cache.retrieve(key, "b", name="p24"))
         self.assertFalse(os.path.exists(self.cache.entry(key)))
 
+    def test_aFailedRestoreKeepsTheEntryAndCleansUp(self):
+        # a copy that fails part-way through the write (a full disk, a shared-cache peer removing
+        # the entry) must not raise into the run, must not delete the still-good entry, and must
+        # not leave the truncated file it was writing behind
+        key, _ = self.run_("a", "p24")
+        entry = self.cache.entry(key)
+
+        def failingCopy(source, destination, transform):
+            with open(destination, "w") as f:
+                f.write("trunc")
+            raise OSError("disk full")
+
+        with mock.patch.object(outputCache, "_copy", side_effect=failingCopy):
+            self.assertIsNone(self.cache.retrieve(key, "b", name="p24"))
+        self.assertTrue(os.path.exists(entry), "a failed restore is not entry damage: keep the entry")
+        self.assertFalse(os.path.exists("b/p24.out"), "the partial copy must be cleaned up")
+
     def test_anEntryWithoutAManifestIsNotAnEntry(self):
         key, _ = self.run_("a", "p24", produce=False)
         os.makedirs(self.cache.entry(key))
