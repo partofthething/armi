@@ -189,6 +189,10 @@ Bug fixes
   directory destroyed a good cache. The entry is validated before it is copied, and a partial restore is undone.
 * GEODST fine-mesh region numbers were held in 16-bit integers while the parallel coarse-mesh field is 32-bit, so a
   detailed (pin-level) core with more than 32767 regions wrapped them silently negative. They are 32-bit now.
+* The median-burnup representative block is now chosen by burnup alone. It used to be sorted by
+  burnup × volume, so a cross-section group holding blocks of different volumes could pick a large
+  low-burnup block as its "median" and generate that group's cross sections from the wrong
+  composition; models with mixed-volume groups may now produce slightly different cross sections.
 
 Performance
 ===========
