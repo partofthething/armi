@@ -332,7 +332,10 @@ class MedianBlockCollection(BlockCollection):
         """
         info = []
         for b in self.getCandidateBlocks():
-            info.append((b.p.percentBu * self.getWeight(b), b.getName(), b))
+            # the median BURNUP block: sort by burnup alone (the name tiebreak keeps the order
+            # stable across runs). Weighting by volume here would return a median of
+            # burnup*volume, which a high-volume block can win regardless of its burnup.
+            info.append((b.p.percentBu, b.getName(), b))
         info.sort()
         medianBlockData = info[len(info) // 2]
         return medianBlockData[-1]

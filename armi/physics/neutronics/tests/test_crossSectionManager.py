@@ -119,6 +119,21 @@ class TestBlockCollMedian(unittest.TestCase):
         avgTemp = amtWeightedTemp / amt
         self.assertAlmostEqual(avgTemp, crossSectionGroupManager.getBlockNuclideTemperature(testBlock, nuc))
 
+    def test_medianBlockUsesBurnupNotBurnupTimesVolume(self):
+        """The median collection must pick the median-BURNUP block.
+
+        It used to sort by burnup * volume, so with unequal volumes a large low-burnup block could
+        win. Here burnup 0/5/10 with volumes 100/10/1 gives burnup*volume 0/50/10, whose median is
+        the burnup-10 block; burnup alone 0/5/10 has the burnup-5 block as its median.
+        """
+        blocks = makeBlocks(3)
+        for b, bu, vol in zip(blocks, (0.0, 5.0, 10.0), (100.0, 10.0, 1.0)):
+            b.p.percentBu = bu
+            b.getVolume = lambda v=vol: v
+        bc = MedianBlockCollection(blocks[0].core.r.blueprints.allNuclidesInProblem)
+        bc.extend(blocks)
+        self.assertAlmostEqual(bc._getMedianBlock().p.percentBu, 5.0)
+
 
 class TestBlockCollAvg(unittest.TestCase):
     @classmethod
