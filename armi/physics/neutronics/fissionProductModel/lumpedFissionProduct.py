@@ -320,7 +320,11 @@ class FissionProductDefinitionFile:
         thisLFPLines = []
         lastName = None
         for line in lines:
-            name = line.split()[0]
+            fields = line.split()
+            if not fields:
+                # a user-edited LFP file may have blank lines; they define no nuclide
+                continue
+            name = fields[0]
             if "DUMP" in name or (lfpName and lfpName not in name):
                 continue
             if lastName and name != lastName:
