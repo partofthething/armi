@@ -1583,7 +1583,7 @@ class Block(composites.Composite):
         """
         return self.getFissionEnergyGenerationConstants() + self.getCaptureEnergyGenerationConstants()
 
-    def _energyGenerationConstants(self, compute, what: str):
+    def _energyConstants(self, compute, what: str):
         """Run an ``xsCollections`` energy generation/deposition computation for this block.
 
         All four ``get*Energy*Constants`` methods are this: require a cross section library, then
@@ -1592,7 +1592,7 @@ class Block(composites.Composite):
         """
         if not self.core.lib:
             raise RuntimeError(
-                f"Cannot compute {what} energy generation group constants without a cross section library. "
+                f"Cannot compute the {what} group constants without a cross section library. "
                 "Please ensure a library exists."
             )
         return compute(self.getNumberDensities(), self.core.lib, self.getMicroSuffix())
@@ -1613,7 +1613,7 @@ class Block(composites.Composite):
         RuntimeError:
             Reports if a cross section library is not assigned to a reactor.
         """
-        return self._energyGenerationConstants(xsCollections.computeFissionEnergyGenerationConstants, "fission")
+        return self._energyConstants(xsCollections.computeFissionEnergyGenerationConstants, "fission energy generation")
 
     def getCaptureEnergyGenerationConstants(self):
         """
@@ -1631,7 +1631,7 @@ class Block(composites.Composite):
         RuntimeError:
             Reports if a cross section library is not assigned to a reactor.
         """
-        return self._energyGenerationConstants(xsCollections.computeCaptureEnergyGenerationConstants, "capture")
+        return self._energyConstants(xsCollections.computeCaptureEnergyGenerationConstants, "capture energy generation")
 
     def getNeutronEnergyDepositionConstants(self):
         """
@@ -1647,7 +1647,7 @@ class Block(composites.Composite):
         RuntimeError:
             Reports if a cross section library is not assigned to a reactor.
         """
-        return self._energyGenerationConstants(xsCollections.computeNeutronEnergyDepositionConstants, "neutron")
+        return self._energyConstants(xsCollections.computeNeutronEnergyDepositionConstants, "neutron energy deposition")
 
     def getGammaEnergyDepositionConstants(self):
         """
@@ -1663,7 +1663,7 @@ class Block(composites.Composite):
         RuntimeError:
             Reports if a cross section library is not assigned to a reactor.
         """
-        return self._energyGenerationConstants(xsCollections.computeGammaEnergyDepositionConstants, "gamma")
+        return self._energyConstants(xsCollections.computeGammaEnergyDepositionConstants, "gamma energy deposition")
 
     def getBoronMassEnrich(self):
         """Return B-10 mass fraction."""
