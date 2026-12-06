@@ -220,19 +220,26 @@ class OutputCache:
         if manifest is None:
             return None
         entry = self.entry(key)
-        restored = []
+
+        # check every stored output before touching the destination: only a problem with the entry
+        # itself (a file missing or not matching its digest) means it is damaged and should be removed
         try:
             for stored, digest in manifest["outputs"].items():
-                source = os.path.join(entry, stored)
-                if fileDigest(source) != digest:
+                if fileDigest(os.path.join(entry, stored)) != digest:
                     raise ValueError(f"{stored} does not match the manifest")
-                target = os.path.join(destination, denormalize(stored, name))
-                _copy(source, target, lambda text: denormalize(text, name))
-                restored.append(target)
         except (OSError, ValueError) as error:
             runLog.warning(f"Removing the damaged cache entry {entry}: {error}")
             shutil.rmtree(entry, ignore_errors=True)
             return None
+
+        # the entry is good, so restore it into the destination (creating it if needed); a failure
+        # here is the caller's destination, not the cache, so the entry is left intact
+        os.makedirs(destination, exist_ok=True)
+        restored = []
+        for stored in manifest["outputs"]:
+            target = os.path.join(destination, denormalize(stored, name))
+            _copy(os.path.join(entry, stored), target, lambda text: denormalize(text, name))
+            restored.append(target)
         runLog.info(f"Restored {len(restored)} outputs from {entry}")
         return restored
 
