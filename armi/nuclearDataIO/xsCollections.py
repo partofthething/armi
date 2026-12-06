@@ -280,10 +280,19 @@ class XSCollection:
             theirXsData = other.__dict__[xsName]
 
             if xsName == HIGHORDER_SCATTER:
-                for actualList, expectedList in zip(myXsData, theirXsData):
-                    if actualList != expectedList:
-                        equal = False
-                        runLog.important(f"  {nuclideIDMsg}{self.source} {xsName:<30} cross section is different.")
+                # higherOrderScatter is {scattering order: sparse matrix}. Iterating a dict yields
+                # its keys, so compare the matrices themselves and catch a differing set of orders.
+                if set(myXsData) != set(theirXsData) or not all(
+                    np.allclose(
+                        myXsData[order].todense(),
+                        theirXsData[order].todense(),
+                        rtol=relativeTolerance,
+                        atol=0.0,
+                    )
+                    for order in myXsData
+                ):
+                    equal = False
+                    runLog.important(f"  {nuclideIDMsg}{self.source} {xsName:<30} cross section is different.")
 
             elif sparse.issparse(myXsData) and sparse.issparse(theirXsData):
                 if not np.allclose(
