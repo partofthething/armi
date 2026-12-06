@@ -272,20 +272,25 @@ class ResultsDatabase:
         except OSError as ee:
             raise ResultsError(f"{self.path.name} is not an HDF5 file h5py can read: {ee}") from ee
         self._lock = threading.RLock()
-        self.caseTitle = str(self.h5.attrs.get("caseTitle", self.path.stem))
-        self.steps = self._findSteps()
-        if not self.steps:
-            raise ResultsError(f"{self.path.name} has no time nodes in it.")
-        self._structures = {}  # hash of the tree's shape -> the first topology with it
-        self._topologies = {}  # hash of the shape and the names -> topology
-        self._designCache = {}  # hash of the shape and component names -> block insides
-        self._stepTopology = {}  # node -> topology
-        self._positions = {}  # node -> (frame id, assembly i/j)
-        self._frameIds = {}  # hash of positions -> frame id
-        self._series = {}
-        self._warmer = None
-        self._closed = False
-        self._coreGrid = False  # not looked for yet
+        try:
+            self.caseTitle = str(self.h5.attrs.get("caseTitle", self.path.stem))
+            self.steps = self._findSteps()
+            if not self.steps:
+                raise ResultsError(f"{self.path.name} has no time nodes in it.")
+            self._structures = {}  # hash of the tree's shape -> the first topology with it
+            self._topologies = {}  # hash of the shape and the names -> topology
+            self._designCache = {}  # hash of the shape and component names -> block insides
+            self._stepTopology = {}  # node -> topology
+            self._positions = {}  # node -> (frame id, assembly i/j)
+            self._frameIds = {}  # hash of positions -> frame id
+            self._series = {}
+            self._warmer = None
+            self._closed = False
+            self._coreGrid = False  # not looked for yet
+        except BaseException:
+            # do not leak the file handle when opening a database further fails
+            self.h5.close()
+            raise
 
     def _stat(self):
         try:
