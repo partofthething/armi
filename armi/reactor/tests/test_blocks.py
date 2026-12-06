@@ -516,6 +516,20 @@ class TestBlock(unittest.TestCase):
         self.assertEqual(cur, ref)
         self.assertEqual(cur, "z")
 
+    def test_envGroupNumRange(self):
+        """The envGroupNum parameter must be 0-51 (A-Z then a-z).
+
+        52 mapped to chr(123) = '{' and a negative mapped below 'A'; both are now rejected, and
+        the two boundaries still work.
+        """
+        for bad in (52, -1, 100):
+            with self.assertRaises(RuntimeError):
+                self.block.p.envGroupNum = bad
+        self.block.p.envGroupNum = 0
+        self.assertEqual(self.block.p.envGroup, "A")
+        self.block.p.envGroupNum = 51
+        self.assertEqual(self.block.p.envGroup, "z")
+
     def test_setZeroHeight(self):
         """Test that demonstrates that a block's height can be set to zero."""
         b = buildSimpleFuelHexBlock()

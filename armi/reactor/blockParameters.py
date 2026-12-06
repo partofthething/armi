@@ -147,9 +147,11 @@ def getBlockParameterDefinitions():
         )
 
         def envGroupNum(self, envGroupNum):
-            # support capital and lowercase alpha chars (52= 26*2)
-            if envGroupNum > 52:
-                raise RuntimeError(f"Invalid env group number ({envGroupNum}): too many groups. 52 is the max.")
+            # support capital and lowercase alpha chars: 0-25 -> A-Z, 26-51 -> a-z, so 0-51 is valid
+            if not 0 <= envGroupNum <= 51:
+                raise RuntimeError(
+                    f"Invalid env group number ({envGroupNum}): must be 0-51 (A-Z, a-z), which is 52 groups."
+                )
             self._p_envGroupNum = envGroupNum
             lowerCaseOffset = ASCII_LETTER_Z - ASCII_LETTER_A
             if envGroupNum > lowerCaseOffset:
