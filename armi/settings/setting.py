@@ -298,20 +298,18 @@ class Setting:
         }
 
     def __copy__(self):
-        setting = Setting(
-            str(self.name),
-            copy.copy(self._default),
-            description=None if self.description is None else str(self.description),
-            label=None if self.label is None else str(self.label),
-            options=copy.copy(self.options),
-            schema=copy.copy(self.schema) if hasattr(self, "schema") else None,
-            enforcedOptions=bool(self.enforcedOptions),
-            subLabels=copy.copy(self.subLabels),
-            isEnvironment=bool(self.isEnvironment),
-            oldNames=None if self.oldNames is None else list(self.oldNames),
-        )
-        setting._value = copy.deepcopy(self._value)
-        return setting
+        # rebuild through the same class: subclasses (e.g. FlagListSetting) have their own
+        # constructors and value formatting, so copying through Setting() would silently downgrade
+        # the copy and dump its value in the wrong format
+        clone = self.__class__.__new__(self.__class__)
+        clone.__dict__.update(self.__dict__)
+        clone._value = copy.deepcopy(self._value)
+        clone._default = copy.copy(self._default)
+        clone.options = copy.copy(self.options)
+        clone.subLabels = copy.copy(self.subLabels)
+        if hasattr(self, "schema"):
+            clone.schema = copy.copy(self.schema)
+        return clone
 
 
 class FlagListSetting(Setting):
