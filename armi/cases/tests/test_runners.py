@@ -15,7 +15,7 @@ from armi.cases.inputModifiers.inputModifiers import (
     FunctionModifier,
     SettingsModifier,
 )
-from armi.cases.runners import LOST, SKIPPED, TIMED_OUT, LocalRunner, SlurmRunner, SshRunner, linkProducts
+from armi.cases.runners import LOST, SKIPPED, TIMED_OUT, LocalRunner, SlurmRunner, SshRunner, _timedOut, linkProducts
 from armi.cases.suiteBuilder import SuiteBuilder
 from armi.cases.sweeps import Sweep
 from armi.utils import caseWorker as worker
@@ -81,6 +81,33 @@ def toyBuilder():
 
 def nameByIndex(index, _case, _mods):
     return os.path.join(os.getcwd(), f"case{index}", f"toy{index}.yaml")
+
+
+class TestTimedOutClassification(unittest.TestCase):
+    """137 (SIGKILL) is ambiguous between a timeout's grace-period escalation and an external kill
+    (the OOM killer); only 124, or a 137 that actually ran into a requested limit, is a timeout.
+    """
+
+    def test_no_timeout_is_never_a_timeout(self):
+        self.assertFalse(_timedOut(124, None, None))
+        self.assertFalse(_timedOut(137, None, 99.0))
+
+    def test_124_with_timeout_is_a_timeout(self):
+        self.assertTrue(_timedOut(124, 60.0, 60.5))
+
+    def test_137_needs_the_limit_to_have_been_reached(self):
+        # ran into the limit (the -k escalation): a timeout
+        self.assertTrue(_timedOut(137, 60.0, 61.0))
+        # killed well before the limit (OOM, say): not a timeout, report the real code
+        self.assertFalse(_timedOut(137, 7200.0, 300.0))
+
+    def test_137_with_unknown_elapsed_takes_a_requested_limit_at_its_word(self):
+        # the async Slurm path cannot measure elapsed time, so a requested limit's 137 stands
+        self.assertTrue(_timedOut(137, 60.0, None))
+
+    def test_other_codes_are_not_timeouts(self):
+        self.assertFalse(_timedOut(0, 60.0, 61.0))
+        self.assertFalse(_timedOut(1, 60.0, 61.0))
 
 
 class TestSweep(unittest.TestCase):
@@ -329,6 +356,25 @@ class TestSlurmRunner(unittest.TestCase):
         self.assertEqual(args[:4], ["sbatch", "--wait", "--parsable", "--cpus-per-task=2"])
         self.assertEqual(args[4], "--time=12")  # 600 s plus grace, in minutes
         self.assertEqual(args[-3:], ["--partition=short", "--job-name=x", "/x/job.sh"])
+
+    def test_exitCodeTellsTimeoutFromOomKill(self):
+        # the script records "<code> <elapsed seconds>", so a 137 (SIGKILL) is only a timeout once
+        # the run actually reached the limit; an OOM kill well before it reports the real code
+        with TemporaryDirectoryChanger():
+            os.makedirs("run")
+            exitFile = os.path.join("run", SlurmRunner.EXIT_FILE)
+            runner = SlurmRunner()
+            cases = [
+                ("137 300\n", 7200, 137),  # SIGKILLed at 5 min of a 2 h limit: OOM, not a timeout
+                ("137 7300\n", 7200, TIMED_OUT),  # the -k escalation ran past the limit
+                ("124 7200\n", 7200, TIMED_OUT),  # timeout's own "command timed out" code
+                ("137 5\n", None, 137),  # no limit was set, so nothing is ever a timeout
+                ("0 1\n", None, 0),  # a clean run
+            ]
+            for content, timeout, expected in cases:
+                with open(exitFile, "w") as f:
+                    f.write(content)
+                self.assertEqual(runner._exitCode("run", timeout=timeout), expected, msg=content.strip())
 
 
 class TestSshRunner(unittest.TestCase):
