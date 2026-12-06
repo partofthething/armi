@@ -544,8 +544,9 @@ class Material(MatPropsMaterial):
         Tk = getTk(Tc, Tk)
 
         cached = self._getCached(propName)
-        if cached and cached[0] == Tk:
-            # only use cached value if the temperature at which it is cached is the same.
+        if cached and cached[0] == Tk and not kwargs:
+            # only use the cached value when the temperature matches and no extra arguments were
+            # given: the cache is keyed by temperature alone, so a kwargs-dependent value would go stale
             return cached[1]
         # go look it up from material properties
         try:
@@ -557,8 +558,10 @@ class Material(MatPropsMaterial):
                 Tc = getTc(Tc, Tk)
             val = getattr(self, propName)(T=Tc, **kwargs)
 
-        # cache only one value for each property. Prevents unbounded cache explosion.
-        self._setCache(propName, (Tk, val))
+        # cache only one value for each property, and only when no extra arguments were passed:
+        # this prevents an unbounded cache explosion and avoids serving a stale kwargs-dependent value
+        if not kwargs:
+            self._setCache(propName, (Tk, val))
         return val
 
     def getMassFrac(self, nucName=None, normalized=True, expandFissionProducts=False):
