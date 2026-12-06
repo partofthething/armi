@@ -85,6 +85,16 @@ class TestSettings(unittest.TestCase):
     def setUp(self):
         self.cs = caseSettings.Settings()
 
+    def test_copyDoesNotAliasOldNames(self):
+        # Setting.__copy__ rebuilds through the same class and must copy the mutable oldNames list
+        # rather than alias it, so appending to a clone's cannot corrupt the original's
+        original = setting.Setting("test", 1, "a description", oldNames=[("oldName", None)])
+        clone = copy.copy(original)
+        self.assertIsInstance(clone, setting.Setting)
+        clone.oldNames.append(("newName", None))
+        self.assertEqual(original.oldNames, [("oldName", None)])
+        self.assertEqual(clone.oldNames, [("oldName", None), ("newName", None)])
+
     def test_updateEnvironmentSettingsFrom(self):
         envSettings = [
             "trace",

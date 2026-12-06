@@ -307,6 +307,8 @@ class Setting:
         clone._default = copy.copy(self._default)
         clone.options = copy.copy(self.options)
         clone.subLabels = copy.copy(self.subLabels)
+        # oldNames is a mutable list; copy it so appending to a clone's does not touch the original
+        clone.oldNames = copy.copy(self.oldNames)
         if hasattr(self, "schema"):
             clone.schema = copy.copy(self.schema)
         return clone
