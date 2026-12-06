@@ -262,9 +262,12 @@ def filterNuclideList(nuclideVector, nuclides):
     nuclideVector : dict
         dictionary of values indexed by nuclide identifiers -- e.g. nucNames or nuclideBases
     """
-    if not isinstance(next(iter(nuclideVector.keys())), nuclides[0].__class__):
+    firstKey = next(iter(nuclideVector), None)
+    # only type-check when both sides have something to compare; an empty vector has nothing to
+    # filter and an empty nuclide list matches nothing (and so removes every entry below)
+    if firstKey is not None and nuclides and not isinstance(firstKey, type(nuclides[0])):
         raise ValueError(
-            f"nuclide vector is indexed by {nuclideVector.keys()[0].__class__} where as the nuclides list is "
+            f"nuclide vector is indexed by {firstKey.__class__} whereas the nuclides list is "
             f"{nuclides[0].__class__}"
         )
 
