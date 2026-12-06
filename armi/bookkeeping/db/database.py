@@ -353,10 +353,13 @@ class Database:
                 raise ValueError(f"Not all desired time steps ({keepTimeSteps}) are even present in the database")
 
             minCycle = next(iter(sorted(keepTimeSteps)))[0]
-            for cycle, node in keepTimeSteps:
+            for keep in keepTimeSteps:
+                # a kept time step is (cycle, node) or (cycle, node, statePointName) for an EOL/error group
+                cycle, node = keep[0], keep[1]
+                statePointName = keep[2] if len(keep) > 2 else None
                 offsetCycle = cycle - minCycle
-                offsetGroupName = getH5GroupName(offsetCycle, node)
-                dbIn.copy(getH5GroupName(cycle, node), dbOut, name=offsetGroupName)
+                offsetGroupName = getH5GroupName(offsetCycle, node, statePointName)
+                dbIn.copy(getH5GroupName(cycle, node, statePointName), dbOut, name=offsetGroupName)
                 dbOut[offsetGroupName + "/Reactor/cycle"][()] = offsetCycle
 
         return backupDBPath
