@@ -515,8 +515,11 @@ class NuclideBase(INuclide, IMcnpNuclide):
     @staticmethod
     def _createName(element, a, state):
         metaChar = ["", "M", "M2", "M3"]
-        if state > len(metaChar):
-            raise ValueError(f"The state of NuclideBase is not valid and must not be larger than {len(metaChar)}.")
+        if state >= len(metaChar):
+            raise ValueError(
+                f"The state of NuclideBase is not valid and must be in the range 0-{len(metaChar) - 1} "
+                f"(ground state and up to three metastable states), got {state}."
+            )
 
         return f"{element.symbol}{a}{metaChar[state]}"
 
