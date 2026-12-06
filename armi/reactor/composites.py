@@ -3007,11 +3007,10 @@ class Composite(ArmiObject):
     def getLumpedFissionProductsIfNecessary(self, nuclides=None):
         """Return Lumped Fission Product objects that belong to this object or any of its children."""
         if self.requiresLumpedFissionProducts(nuclides=nuclides):
+            # this search covers this object and every descendant, so an empty result here means
+            # there is no collection anywhere below to find
             lfps = self.getLumpedFissionProductCollection()
-            if lfps is None:
-                for c in self:
-                    return c.getLumpedFissionProductsIfNecessary(nuclides=nuclides)
-            else:
+            if lfps is not None:
                 return lfps
         # There are no lumped fission products in the batch so if you use a
         # dictionary no one will know the difference
