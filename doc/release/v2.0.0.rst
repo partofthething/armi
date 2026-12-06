@@ -182,6 +182,9 @@ Bug fixes
 * Tight coupling on a 2-D value (a numpy array, or a list of tuples) now converges on the largest per-row deviation.
   It was mis-measured as one-dimensional before, so convergence used the matrix spectral norm (largest singular value)
   of the whole difference; a tolerance tuned to that may need revisiting.
+* A job that ignores SIGTERM and is killed after the grace period exits 137 rather than 124, and the runners reported
+  it as an ordinary failure. They now time the run and call 137 a timeout only when it ran into a requested limit, so
+  an external kill (an OOM) is still reported as a failure.
 
 Performance
 ===========

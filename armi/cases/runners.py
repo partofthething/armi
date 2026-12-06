@@ -43,6 +43,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -60,6 +61,25 @@ SKIPPED = -2
 #: What :py:class:`SlurmRunner` returns for a job that ended without recording an exit code (cancelled, say, or
 #: killed at the batch system's time limit).
 LOST = -1
+
+
+def _timedOut(returnCode: int, timeout: float | None, elapsed: float | None) -> bool:
+    """Whether ``returnCode`` means a command ran into its ``timeout``.
+
+    ``timeout`` exits 124 when it ends a command at the limit, and 137 (128+9, SIGKILL) when the
+    command ignored SIGTERM and the grace period escalated to SIGKILL. But an external SIGKILL -- the
+    OOM killer, say -- is *also* 137, at any elapsed time, so 137 alone does not prove a timeout: only
+    call it one when a limit was set and, where the elapsed time is known, the run actually lasted that
+    long. With no limit there is no ``timeout`` wrapper, so neither code is a timeout. ``elapsed`` is
+    ``None`` when the caller cannot measure it (an asynchronously-run batch job, say), and a 137 under a
+    requested limit is then taken at its word.
+    """
+    if not timeout or returnCode not in (124, 137):
+        return False
+    if returnCode == 124:
+        return True
+    return elapsed is None or elapsed >= timeout
+
 
 if TYPE_CHECKING:
     from armi.cases.case import Case
@@ -393,6 +413,7 @@ class SshRunner(SuiteRunner):
         self._ssh(f"mkdir -p {shlex.quote(remote)}")
         self._rsync(directory + "/", f"{self.host}:{remote}/")
         # the remote login shell may not be bash (fish, say), so run the steps through bash explicitly
+        start = time.monotonic()
         process = self._sshStart("bash -c " + shlex.quote(" && ".join(steps)))
         while True:
             try:
@@ -406,10 +427,9 @@ class SshRunner(SuiteRunner):
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
+        elapsed = time.monotonic() - start
         self._rsync(f"{self.host}:{remote}/", directory + "/")
-        # 124 is timeout's own "command timed out" code; 137 (128+9) is what it returns when the
-        # command ignored SIGTERM and was killed with SIGKILL after the grace period
-        return TIMED_OUT if timeout and returnCode in (124, 137) else returnCode
+        return TIMED_OUT if _timedOut(returnCode, timeout, elapsed) else returnCode
 
     def requestStop(self, directory: str):
         remote = os.path.join(self.remoteDirectory(directory), worker.STOP_FILE)
@@ -504,7 +524,16 @@ class SlurmRunner(SuiteRunner):
             lines.append(
                 "export PYTHONPATH=" + shlex.quote(os.pathsep.join(self.pythonPath)) + '"${PYTHONPATH:+:$PYTHONPATH}"'
             )
-        lines += [command, "code=$?", f"echo $code > {self.EXIT_FILE}", "exit $code"]
+        # record the command's elapsed seconds next to its exit code, so _exitCode can tell a
+        # timeout's SIGKILL (137 after the limit) from an OOM kill (137 well before it). bash
+        # resets SECONDS at script start, so __t0 brackets just the command.
+        lines += [
+            "__t0=$SECONDS",
+            command,
+            "code=$?",
+            f'echo "$code $((SECONDS - __t0))" > {self.EXIT_FILE}',
+            "exit $code",
+        ]
         exitFile = os.path.join(directory, self.EXIT_FILE)
         if os.path.exists(exitFile):
             os.remove(exitFile)
@@ -519,7 +548,7 @@ class SlurmRunner(SuiteRunner):
         script = self.writeScript(directory, argv, timeout, stdin, stdout)
         name = os.path.basename(directory)
         self._sbatch(script, [f"--job-name={name}", f"--output={os.path.join(directory, 'slurm-%j.out')}"], timeout)
-        return self._exitCode(directory)
+        return self._exitCode(directory, timeout)
 
     def runCommands(self, commands: Sequence[dict]) -> list[int]:
         """Run the commands as one job array, unless they are ordered (``"after"``) or arrays are off."""
@@ -550,7 +579,7 @@ class SlurmRunner(SuiteRunner):
             # sbatch --wait has returned, so the scheduler has read the array script; do not litter
             # the (shared) case directory with one of these per run
             os.remove(arrayScript)
-        return [self._exitCode(d) for d in directories]
+        return [self._exitCode(d, c["timeout"]) for d, c in zip(directories, commands)]
 
     def _sbatch(self, script: str, extra: list[str], timeout: float | None) -> int:
         """Submit ``script`` and wait for it (or, for an array, all of it) to end."""
@@ -561,14 +590,17 @@ class SlurmRunner(SuiteRunner):
         args += self.sbatchArgs + extra + [script]
         return subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL).returncode
 
-    def _exitCode(self, directory: str) -> int:
+    def _exitCode(self, directory: str, timeout: float | None = None) -> int:
         try:
             with open(os.path.join(directory, self.EXIT_FILE)) as f:
-                code = int(f.read().strip())
-        except (OSError, ValueError):
+                fields = f.read().split()
+            code = int(fields[0])
+            # the script writes "<code> <elapsed seconds>"; the elapsed time is what lets _timedOut
+            # tell a timeout's SIGKILL (137 after the limit) from an OOM kill (137 before it)
+            elapsed = float(fields[1]) if len(fields) > 1 else None
+        except (OSError, ValueError, IndexError):
             return LOST
-        # 124 is timeout's "timed out" code, 137 (128+9) a SIGKILL after the grace period
-        return TIMED_OUT if code in (124, 137) else code
+        return TIMED_OUT if _timedOut(code, timeout, elapsed) else code
 
 
 def runGraph(
