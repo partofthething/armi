@@ -117,7 +117,7 @@ class Constituent:
                 numBalance += 1
             elif str(nodeContent).lower() == "void":
                 return []
-            elif type(nodeContent) is str or len(nodeContent) != 2:
+            elif not isinstance(nodeContent, (list, tuple)) or len(nodeContent) != 2:
                 msg = (
                     f"Composition values must be either a tuple of min/max values, or `balance`, but got: {nodeContent}"
                 )
