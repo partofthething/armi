@@ -879,8 +879,8 @@ class Database:
                 linkedDims = []
                 data = []
 
-                for _, c in enumerate(comps):
-                    val = c.p[paramDef.name]
+                for comp in comps:
+                    val = comp.p[paramDef.name]
                     if isinstance(val, tuple):
                         linkedDims.append(f"{val[0].name}.{val[1]}")
                         data.append(val[0].getDimension(val[1]))
