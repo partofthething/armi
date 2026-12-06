@@ -1193,7 +1193,8 @@ class Assembly(composites.Composite):
 
         for b in bList:
             dim = b.getDim(typeSpec, dimName)
-            if dim:
+            # a real dimension can be zero (e.g. the inner diameter of a solid pin)
+            if dim is not None:
                 return dim
 
         # return none if there is nothing to return
