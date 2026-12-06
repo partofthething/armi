@@ -357,7 +357,12 @@ def prompt(statement, question, *options):
         while response not in responses:
             runLog.LOG.log("prompt", statement)
             runLog.LOG.log("prompt", "{} ({}): ".format(question, ", ".join(responses)))
-            response = sys.stdin.readline().strip().upper()
+            raw = sys.stdin.readline()
+            if not raw:
+                # stdin is closed or at EOF (an interactive run launched with stdin redirected from
+                # /dev/null, say); the prompt can never be answered, so stop instead of spinning
+                raise RunLogPromptUnresolvable(f"Cannot prompt for {question!r}: stdin is closed (EOF).")
+            response = raw.strip().upper()
 
         if response == "CANCEL":
             raise RunLogPromptCancel("Manual cancellation of interactive prompt")
