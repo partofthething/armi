@@ -405,7 +405,9 @@ class SshRunner(SuiteRunner):
                     stderr=subprocess.DEVNULL,
                 )
         self._rsync(f"{self.host}:{remote}/", directory + "/")
-        return TIMED_OUT if timeout and returnCode == 124 else returnCode
+        # 124 is timeout's own "command timed out" code; 137 (128+9) is what it returns when the
+        # command ignored SIGTERM and was killed with SIGKILL after the grace period
+        return TIMED_OUT if timeout and returnCode in (124, 137) else returnCode
 
     def requestStop(self, directory: str):
         remote = os.path.join(self.remoteDirectory(directory), worker.STOP_FILE)
@@ -558,7 +560,8 @@ class SlurmRunner(SuiteRunner):
                 code = int(f.read().strip())
         except (OSError, ValueError):
             return LOST
-        return TIMED_OUT if code == 124 else code
+        # 124 is timeout's "timed out" code, 137 (128+9) a SIGKILL after the grace period
+        return TIMED_OUT if code in (124, 137) else code
 
 
 def runGraph(
