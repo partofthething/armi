@@ -1458,18 +1458,26 @@ class Database:
 
         # open the H5 file directly
         with h5py.File(dbPath, "r") as h5:
-            # read time steps in H5 file
-            thisTime = 0.0
-            cycleNodes = []
+            # collect each time-node group's time, then order by it: the HDF5 key order is creation
+            # order (not guaranteed to be time order), and a group that is not a time node (aux data,
+            # a partially written node) has no Reactor/time to read
+            timeNodes = []
             for h5Key in h5.keys():
-                if h5Key == "inputs":
+                if not Database.timeNodeGroupPattern.match(h5Key):
                     continue
+                group = h5[h5Key]
+                if "Reactor" not in group or "time" not in group["Reactor"]:
+                    continue
+                timeNodes.append((float(group["Reactor"]["time"][0]), h5Key))
+            timeNodes.sort()
 
-                thisTime = h5[h5Key]["Reactor"]["time"][0]
-                if thisTime >= endTime:
+            thisTime = timeNodes[-1][0] if timeNodes else 0.0
+            cycleNodes = []
+            for time, h5Key in timeNodes:
+                if time >= endTime:
                     cycleNodes.append(h5Key)
                     break
-                if thisTime >= startTime:
+                if time >= startTime:
                     cycleNodes.append(h5Key)
 
         # more validation

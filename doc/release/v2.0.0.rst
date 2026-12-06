@@ -178,6 +178,7 @@ Bug fixes
   returned all rings' assemblies; the spent-fuel-pool branch also flattened its list of lists.
 * Database comparison skipped string datasets entirely, so two databases differing only in ``xsType`` or labels
   compared as equal.
+* ``getCycleNodeAtTime`` assumed HDF5 key order is time order instead of sorting by the times.
 
 Performance
 ===========
