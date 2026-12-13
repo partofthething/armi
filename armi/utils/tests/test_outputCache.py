@@ -14,6 +14,7 @@
 # limitations under the License.
 """Tests of the cache of external code runs."""
 
+import json
 import os
 import unittest
 from unittest import mock
@@ -64,11 +65,67 @@ class TestOutputCache(unittest.TestCase):
         self.assertEqual(list(self.cache.manifest(key)["outputs"]), [f"{NAME}.out"])
 
     def test_theSameRunUnderAnotherNameIsTheSameEntry(self):
-        self.run_("a", "p24")
-        _, how = self.run_("b", "e450-b24x2-r")
+        self.run_("a", "e450-b24x2-r")
+        _, how = self.run_("b", "e450-b16x2-r")
+        self.assertEqual(how, "restored")
+        with open("b/e450-b16x2-r.out") as f:
+            self.assertEqual(f.read(), "results of e450-b16x2-r\n")
+
+    def test_aNameOfAnotherLengthIsTheSameEntry(self):
+        first, _ = self.run_("a", "p24")
+        second, how = self.run_("b", "e450-b24x2-r")
+        self.assertEqual(first, second)
         self.assertEqual(how, "restored")
         with open("b/e450-b24x2-r.out") as f:
             self.assertEqual(f.read(), "results of e450-b24x2-r\n")
+
+    def test_aFixedWidthRecordKeepsItsWidthUnderALongerName(self):
+        # the record pads the name out to its declared width, here 32 characters; another name
+        # takes the difference out of the padding, and a line's later fields stay in their columns
+        deck = write("a/p24.inp", "deck")
+        key = self.cache.key(self.code, [deck], name="p24")
+        record = f"{'lattice p24':<32}\n{'FILE p24.out':<40}0032\n"
+        self.cache.store(key, [write("a/p24.res", record)], name="p24")
+        (restored,) = self.cache.retrieve(key, "b", name="e450-b24x2-r")
+        with open(restored) as f:
+            lines = f.read().splitlines()
+        self.assertEqual(lines[0], f"{'lattice e450-b24x2-r':<32}")
+        self.assertEqual(lines[1], f"{'FILE e450-b24x2-r.out':<40}0032")
+        (back,) = self.cache.retrieve(key, "c", name="p1")
+        with open(back) as f:
+            self.assertEqual(f.read().splitlines()[0], f"{'lattice p1':<32}")
+
+    def test_theWidestPaddingTakesTheDifference(self):
+        # a listing echoes a deck line, its line number in a column of its own past a wide gap
+        deck = write("a/p24.inp", "deck")
+        key = self.cache.key(self.code, [deck], name="p24")
+        line = f"{'ECHO @@@ p24 REF 1  0.0':<60}0601\n"
+        self.cache.store(key, [write("a/p24.res", line)], name="p24")
+        (restored,) = self.cache.retrieve(key, "b", name="e450-b24x2-r")
+        with open(restored) as f:
+            self.assertEqual(f.read(), f"{'ECHO @@@ e450-b24x2-r REF 1  0.0':<60}0601\n")
+
+    def test_aRecordTooShortForTheNameIsAMiss(self):
+        deck = write("a/p24.inp", "deck")
+        key = self.cache.key(self.code, [deck], name="p24")
+        self.cache.store(key, [write("a/p24.res", "lattice p24   \n")], name="p24")
+        self.assertIsNone(self.cache.retrieve(key, "b", name="e450-b24x2-r"))
+        self.assertFalse(os.path.exists("b/e450-b24x2-r.res"))
+        self.assertIsNotNone(self.cache.manifest(key), "the entry is good, only too narrow for this name")
+
+    def test_anEntryFiledBeforeManifestsRecordedTheLengthUsesItsInput(self):
+        deck = write("a/p24.inp", "deck")
+        key = self.cache.key(self.code, [deck], name="p24")
+        self.cache.store(key, [write("a/p24.res", f"{'lattice p24':<32}\n")], name="p24", metadata={"input": "p24.inp"})
+        path = os.path.join(self.cache.entry(key), outputCache.MANIFEST_NAME)
+        with open(path) as f:
+            manifest = json.load(f)
+        del manifest["nameLength"]
+        with open(path, "w") as f:
+            json.dump(manifest, f)
+        (restored,) = self.cache.retrieve(key, "b", name="e450-b24x2-r")
+        with open(restored) as f:
+            self.assertEqual(f.read(), f"{'lattice e450-b24x2-r':<32}\n")
 
     def test_anyInputChangeIsANewEntry(self):
         first, _ = self.run_("a", "p24")

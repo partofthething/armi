@@ -199,13 +199,13 @@ class TestCachedRuns(CodeTestCase):
         self.assertIn("case p24", "\n".join(second.listing))
 
     def test_sharesARunUnderAnotherName(self):
-        self.codeRun("a", "p24", cache=self.cache).run()
+        self.codeRun("a", "e450-b16x2-r", cache=self.cache).run()
         result = self.codeRun("b", "e450-b24x2-r", cache=self.cache).run()
         self.assertTrue(result.cached)
         with open("b/e450-b24x2-r.res") as f:
             text = f.read()
         self.assertIn("* e450-b24x2-r", text)
-        self.assertNotIn("p24", text)
+        self.assertNotIn("b16", text)
 
     def test_runsAgainWhenAnyInputDiffers(self):
         self.codeRun("a", "p24", cache=self.cache).run()

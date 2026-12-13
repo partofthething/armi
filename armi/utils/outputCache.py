@@ -28,7 +28,11 @@ running the code again. Nothing has to be named to be shared, and nothing is sha
 * **A run's own name can be left out of its key.** A deck ``p24.x2m`` writing ``p24.out`` computes the same thing as
   the same deck called ``b12.x2m``. Given that ``name``, each whole-word occurrence of it is replaced by a placeholder
   in the input files named after the run, in the output names and in the text of the outputs before they are hashed or
-  filed, and put back as the asking run's name when they are restored.
+  filed, and put back as the asking run's name when they are restored. A name of another length keeps every line of
+  the outputs as wide as it was filed: the difference is taken out of, or added to, the spaces that pad the line after
+  the name, the widest such padding if there are several, as a fixed-width record pads its text (a DRAGON LCM export
+  holds each string in a record of declared length). A line with no padding after the name is free text and just
+  takes the name. One too short to take a longer name is not restored, as a miss.
 * **Safe to share.** An entry is written to a scratch directory and renamed into place with its manifest written last,
   so a reader never sees half an entry and two runs filing the same result do not corrupt each other. A damaged entry
   is removed when it is found, and the next run files a good one.
@@ -105,9 +109,50 @@ def normalize(text: str, name: str | None) -> str:
     return _pattern(name).sub(NAME, text) if name else text
 
 
-def denormalize(text: str, name: str | None) -> str:
-    """``text`` with :py:data:`NAME` replaced by the run's name; unchanged without a name."""
-    return text.replace(NAME, name) if name else text
+#: The spaces padding a line after a name: a run of two or more, or those ending the line.
+_PADDING = re.compile(r" {2,}| +(?=\r?\n|$)")
+
+
+class NoRoom(ValueError):
+    """A line's padding is too short to take a longer name."""
+
+
+def denormalize(text: str, name: str | None, filedLength: int | None = None) -> str:
+    """
+    ``text`` with :py:data:`NAME` replaced by the run's name; unchanged without a name.
+
+    With ``filedLength``, the length of the name the text was filed under, each line holding the name keeps its
+    width: the widest padding after the name gives up or takes the difference, keeping one space between fields.
+
+    Raises
+    ------
+    NoRoom
+        If a line's padding is too short for a longer name.
+    """
+    if not name:
+        return text
+    if filedLength is None or filedLength == len(name):
+        return text.replace(NAME, name)
+    return "".join(_refit(line, name, len(name) - filedLength) for line in text.splitlines(keepends=True))
+
+
+def _refit(line: str, name: str, extra: int) -> str:
+    """One line with each :py:data:`NAME` replaced by ``name``, ``extra`` characters longer than the filed name."""
+    out, rest = [], line
+    while NAME in rest:
+        before, rest = rest.split(NAME, 1)
+        out.append(before + name)
+        # the line's widest padding: a record's, or the gap before a listing's line-number column
+        padding = max(_PADDING.finditer(rest), key=lambda m: m.end() - m.start(), default=None)
+        if padding is None:
+            continue
+        start, end = padding.span()
+        atEnd = not rest[end:].strip("\r\n")
+        width = (end - start) - extra
+        if width < (0 if atEnd else 1):
+            raise NoRoom(f"No room for {name} in {line.rstrip()!r}")
+        rest = rest[:start] + " " * width + rest[end:]
+    return "".join(out) + rest
 
 
 def _text(path: PathLike) -> str | None:
@@ -239,6 +284,7 @@ class OutputCache:
         # the cache's fault, so undo the partial copies and report no result rather than raising; the entry itself
         # is left for another run (a concurrent removal has already taken it, and an unwritable destination says
         # nothing about the entry's health).
+        filedLength = _filedLength(manifest)
         restored = []
         try:
             os.makedirs(destination, exist_ok=True)
@@ -247,7 +293,13 @@ class OutputCache:
                 # record the target before copying, so a failure part-way through the write (disk
                 # full, say) still removes the truncated file it left behind
                 restored.append(target)
-                _copy(os.path.join(entry, stored), target, lambda text: denormalize(text, name))
+                _copy(os.path.join(entry, stored), target, lambda text: denormalize(text, name, filedLength))
+        except NoRoom as error:
+            runLog.info(f"Not restoring cache entry {entry} as {name}: {error}")
+            for target in restored:
+                with contextlib.suppress(OSError):
+                    os.remove(target)
+            return None
         except OSError as error:
             runLog.warning(f"Could not restore cache entry {entry} into {destination}: {error}")
             for target in restored:
@@ -279,6 +331,8 @@ class OutputCache:
                 _copy(path, os.path.join(scratch, stored), lambda text: normalize(text, name))
                 digests[stored] = fileDigest(os.path.join(scratch, stored))
             manifest = {"outputs": digests, "stored": time.strftime("%Y-%m-%d %H:%M:%S"), **(metadata or {})}
+            if name:
+                manifest["nameLength"] = len(name)
             with open(os.path.join(scratch, MANIFEST_NAME), "w") as f:
                 json.dump(manifest, f, indent=1)
             if os.path.isdir(entry):
@@ -289,6 +343,18 @@ class OutputCache:
         except OSError:
             # Another process filed the same run first; theirs is as good as this one.
             shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _filedLength(manifest: dict) -> int | None:
+    """
+    The length of the name an entry was filed under: as its manifest records it, or, for an entry filed before
+    manifests did, as its input was named (a code run's deck is named after the run).
+    """
+    if "nameLength" in manifest:
+        return manifest["nameLength"]
+    if "input" in manifest:
+        return len(os.path.splitext(manifest["input"])[0])
+    return None
 
 
 def fromSettings(cs) -> OutputCache | None:
