@@ -87,6 +87,11 @@ def _root(shell: _Shell) -> str:
     return root
 
 
+def hostRoot(host: Host) -> str:
+    """The host's root directory, as a path on the host (``~`` expanded there)."""
+    return _root(_Shell(host))
+
+
 class Launch:
     """A launch on a host, followed by name."""
 
