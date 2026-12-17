@@ -294,16 +294,8 @@ class SuiteRunner:
         return [SKIPPED if code is None else code for code in codes]
 
 
-def availableMemoryGB() -> float | None:
-    """The memory this machine can still give out without swapping (``MemAvailable``), or None where unknown."""
-    try:
-        with open("/proc/meminfo") as f:
-            for line in f:
-                if line.startswith("MemAvailable:"):
-                    return int(line.split()[1]) / 1024**2
-    except OSError:
-        pass
-    return None
+#: The memory left on this machine (:py:func:`armi.utils.caseWorker.availableMemoryGB`).
+availableMemoryGB = worker.availableMemoryGB
 
 
 @dataclass(eq=False)
@@ -327,7 +319,8 @@ class MemoryGuard:
 
     There is one guard per process (:py:data:`memoryGuard`), shared by every :py:class:`LocalRunner`, since memory
     is a resource of the machine, not of a runner. Its floor is ``ARMI_MEMORY_FLOOR_GB`` unless set; with no floor
-    (the default) it does nothing.
+    (the default) it does nothing. It reads the memory left from Linux's ``/proc/meminfo``, or elsewhere from
+    ``psutil`` (the ``memprof`` extra); with neither it does nothing.
     """
 
     def __init__(self, floorGB: float | None = None, pollSeconds: float = 10.0, maxEvictions: int = 3):

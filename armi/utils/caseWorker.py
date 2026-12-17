@@ -15,6 +15,7 @@ A branch job (``"kind": "branch"``, written by :py:class:`~armi.cases.branches.S
 a reactor from the middle of a run instead of a case, applies the branch's modifiers and runs its task.
 """
 
+import contextlib
 import json
 import os
 import signal
@@ -31,6 +32,9 @@ STOP_FILE = "suite-stop"
 #: Seconds between looks for a stop request or a timeout. Small enough that a stop is honored
 #: promptly and a timeout fires close to its deadline, cheap enough to poll on a shared file system.
 POLL_SECONDS = 1
+
+#: Where Linux says how much memory is left.
+MEMINFO = "/proc/meminfo"
 
 #: Seconds between asking a timed-out task to stop and killing it.
 GRACE_SECONDS = 10
@@ -110,7 +114,15 @@ def supervise(directory: str) -> int:
 
 
 def killGroup(child):
-    """Stop a process started with ``start_new_session`` and everything it started: politely, then not."""
+    """
+    Stop a process started with ``start_new_session`` and everything it started: politely, then not.
+
+    On POSIX that is its process group. Windows has no process groups, so there the process tree is found with
+    ``psutil`` when it is installed, and otherwise only the process itself is stopped.
+    """
+    if not hasattr(os, "killpg"):
+        _killTree(child)
+        return
     for sig, wait in ((signal.SIGTERM, GRACE_SECONDS), (signal.SIGKILL, None)):
         try:
             os.killpg(child.pid, sig)
@@ -121,6 +133,50 @@ def killGroup(child):
             return
         except subprocess.TimeoutExpired:
             continue
+
+
+def _killTree(child):
+    try:
+        import psutil
+    except ImportError:
+        processes = []
+    else:
+        try:
+            processes = psutil.Process(child.pid).children(recursive=True)
+        except psutil.NoSuchProcess:
+            processes = []
+    for process in processes:
+        with contextlib.suppress(Exception):
+            process.terminate()
+    child.terminate()
+    try:
+        child.wait(timeout=GRACE_SECONDS)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        child.wait()
+    for process in processes:
+        with contextlib.suppress(Exception):
+            process.kill()
+
+
+def availableMemoryGB() -> float | None:
+    """
+    The memory this machine can still give out without swapping, in GB, or None where it cannot be told.
+
+    Linux's ``MemAvailable``; elsewhere ``psutil``'s figure for the same, when it is installed.
+    """
+    try:
+        with open(MEMINFO) as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) / 1024**2
+    except OSError:
+        pass
+    try:
+        import psutil
+    except ImportError:
+        return None
+    return psutil.virtual_memory().available / 1024**3
 
 
 def runTask(directory: str) -> int:

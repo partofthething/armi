@@ -44,6 +44,13 @@ and **launches** start them and keep track of them.
      inputs -> dir  [label="rsync"];
    }
 
+.. note:: **Platform support.** A host that launches run on must be POSIX (Linux or macOS): the launcher detaches with
+   ``setsid`` and stops a run through its process group. Launching from a machine needs ``bash``, ``ssh``, ``rsync``
+   and ``git`` there; on Windows, launch from WSL. The memory guard reads Linux's ``/proc/meminfo``, or ``psutil``
+   (the ``memprof`` extra) anywhere else, and does nothing with neither. Suites and :py:class:`~armi.cases.runners.LocalRunner`
+   runs work on Windows too; there, without ``psutil``, a timed-out or stopped command is ended but codes it started
+   may not be.
+
 Hosts
 =====
 
