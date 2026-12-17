@@ -106,6 +106,21 @@ def _getBlockParams():
         )
 
         pb.defParam(
+            "THeffectiveFuelTemp",
+            units=units.DEGC,
+            # A default, because a block outside the fuel never gets one, and the visualization
+            # dumpers read every parameter of every block.
+            default=0.0,
+            description=(
+                "Effective fuel temperature of the block, the one Doppler broadening is evaluated "
+                "at: a weighting of the pellet surface and centerline temperatures (Rowlands, say), "
+                "not a volume average. Neutronics kernels take the fuel's cross-section temperature "
+                "from it; 0 means none has been set."
+            ),
+            location=ParamLocation.AVERAGE,
+        )
+
+        pb.defParam(
             "THfuelTempAvg",
             units=units.DEGC,
             description="Volume-average fuel temperature of the block's fuel pins.",
