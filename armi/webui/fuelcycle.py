@@ -390,7 +390,7 @@ def reportData(lc) -> dict:
                 "perMWh": perMWh[cat],
                 "unitPrice": summary.unitPrice(cat, core),
             }
-            for cat in fuelCost.COST_CATEGORIES
+            for cat in lc.categories
         ],
         "lcoe": lc.lcoe,
         "undiscountedLcoe": lc.undiscountedLcoe,

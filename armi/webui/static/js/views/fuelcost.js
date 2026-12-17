@@ -27,7 +27,6 @@ const SECTIONS = [
 ];
 
 const FRONT_END = ["ore", "conversion", "enrichment", "fabrication"];
-const CATEGORIES = [...FRONT_END, "backEnd"];
 
 // Per database: the inputs changed in the browser, and the last report.
 const memory = new Map();
@@ -237,8 +236,8 @@ class FuelCostPage {
       h("p.fc-note", `Reloads: ${r.reloadsText}. Fuel still in the core after the last cycle is not credited.`),
 
       heading("cashflow", "Cumulative fuel spend", `$M, undiscounted, as paid; ${money(r.totalSpend)} over the plant's life`),
-      legend(CATEGORIES),
-      stackedArea(r.cumulative.times, r.cumulative.paid, { keys: CATEGORIES, format: (v) => `$${fmt(v, 0)}M`,
+      legend(r.categories.map((c) => c.key)),
+      stackedArea(r.cumulative.times, r.cumulative.paid, { keys: r.categories.map((c) => c.key), format: (v) => `$${fmt(v, 0)}M`,
         marker: resultsNow() }),
       resultsNow() !== null ? h("p.fc-note", "The dashed line is the time on the Results view's slider.") : null,
 
