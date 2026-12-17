@@ -61,6 +61,8 @@ while the word **local** refers to within the current coordinate system defined 
 current grid.
 """
 
+import re
+
 from armi.reactor.grids.axial import AxialGrid as AxialGrid
 from armi.reactor.grids.cartesian import CartesianGrid as CartesianGrid
 from armi.reactor.grids.constants import (
@@ -95,9 +97,10 @@ def locatorLabelToIndices(label: str) -> tuple[int, int, int | None]:
     """
     Convert a locator label to numerical i,j,k indices.
 
-    If there are only i,j  indices, make the last item None
+    If there are only i,j  indices, make the last item None. An index may be negative, as on a
+    Cartesian grid centred on (0, 0) (``-01--03``): a separator is a dash after a digit.
     """
-    intVals = tuple(int(idx) for idx in label.split("-"))
+    intVals = tuple(int(idx) for idx in re.split(r"(?<=\d)-", label))
     if len(intVals) == 2:
         intVals = (intVals[0], intVals[1], None)
     return intVals
