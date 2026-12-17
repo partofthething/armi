@@ -258,3 +258,29 @@ Branches never change the reactor the run goes on with; their results come back 
 every backend. External code runs that need no reactor at all (one input deck per directory) can go straight to
 :py:meth:`SuiteRunner.runCommands <armi.cases.runners.SuiteRunner.runCommands>`, which also takes ordering
 (``"after"``) between them.
+
+
+Long runs on other machines
+===========================
+
+A run that lasts hours should not depend on the terminal that started it, nor on the code it was started from staying
+as it was. Three pieces in :py:mod:`armi.cases` take care of that:
+
+* **Hosts** (:py:mod:`armi.cases.hosts`). A hosts file (``ARMI_HOSTS``, or ``~/.config/armi/hosts.yaml``) names each
+  machine: how to reach it (address, ``ssh`` options, and a ``connect`` command run first, to refresh a short-lived
+  certificate, say), the setup and environment every command there needs, its cores, and the memory floor below which
+  the :py:class:`~armi.cases.runners.MemoryGuard` stops commands there. ``Host.runner()`` is the
+  :py:class:`~armi.cases.runners.SuiteRunner` for it.
+* **Frozen code** (:py:mod:`armi.cases.codeSnapshots`). ARMI, the application and its plugins (and any other git
+  repositories named) are copied at their commits, uncommitted changes included, and the run imports the copies. Each
+  copy is made once per commit, and the run's job records every commit.
+* **Launches** (:py:mod:`armi.cases.launches`). ``armi launch <host> <name> --inputs <dir> -- <command>`` copies the
+  inputs and the frozen code to the host and starts the command there detached, with a status file kept up to date.
+  ``--after <name>`` makes a launch wait for others on the same host, and skips it if one of them failed, so a chain of
+  stages or a queue of runs is a list of launches. ``armi launches <host> [<name>] [--log N] [--wait] [--stop]``
+  follows them.
+
+The memory guard needs nothing but a floor (``memoryFloorGB`` on the host, or ``ARMI_MEMORY_FLOOR_GB``). Codes whose
+memory grows as they run can together outgrow a machine that held them all at the start; instead of leaving the
+choice of victim to the kernel, the guard stops the youngest command a :py:class:`~armi.cases.runners.LocalRunner`
+started, with everything it started, and runs it again once there is room. New commands wait for the floor.
