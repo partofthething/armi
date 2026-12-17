@@ -43,6 +43,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -64,6 +65,10 @@ SKIPPED = -1001
 #: What :py:class:`SlurmRunner` returns for a job that ended without recording an exit code (cancelled, say, or
 #: killed at the batch system's time limit).
 LOST = -1002
+
+#: What :py:class:`LocalRunner` returns for a command the :py:class:`MemoryGuard` stopped more often than it reruns
+#: one.
+OUT_OF_MEMORY = -1003
 
 
 def _timedOut(returnCode: int, timeout: float | None, elapsed: float | None) -> bool:
@@ -289,12 +294,121 @@ class SuiteRunner:
         return [SKIPPED if code is None else code for code in codes]
 
 
+def availableMemoryGB() -> float | None:
+    """The memory this machine can still give out without swapping (``MemAvailable``), or None where unknown."""
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) / 1024**2
+    except OSError:
+        pass
+    return None
+
+
+@dataclass(eq=False)
+class _Watched:
+    process: subprocess.Popen
+    started: float
+    evicted: bool = False
+    freedGB: float = 0.0
+
+
+class MemoryGuard:
+    """
+    Keeps the commands this process runs from taking the machine's memory.
+
+    Codes whose memory grows as they run (a depletion, say) can together outgrow a machine that held them all at the
+    start, and then the kernel's out-of-memory killer picks a victim, often the whole run. The guard watches the
+    memory left (:py:func:`availableMemoryGB`) instead. Below ``floorGB`` it stops the youngest command it watches
+    (the one that loses least by starting over), with everything it started, and the command is run again from the
+    start once the floor plus what stopping it freed is available. New commands wait for the floor before they start.
+    A command stopped ``maxEvictions`` times returns :py:data:`OUT_OF_MEMORY` instead.
+
+    There is one guard per process (:py:data:`memoryGuard`), shared by every :py:class:`LocalRunner`, since memory
+    is a resource of the machine, not of a runner. Its floor is ``ARMI_MEMORY_FLOOR_GB`` unless set; with no floor
+    (the default) it does nothing.
+    """
+
+    def __init__(self, floorGB: float | None = None, pollSeconds: float = 10.0, maxEvictions: int = 3):
+        if floorGB is None:
+            floorGB = float(os.environ.get("ARMI_MEMORY_FLOOR_GB") or 0.0)
+        self.floorGB = floorGB
+        self.pollSeconds = pollSeconds
+        self.maxEvictions = maxEvictions
+        self._watched: list[_Watched] = []
+        self._lock = threading.Lock()
+        self._thread = None
+
+    @property
+    def active(self) -> bool:
+        return self.floorGB > 0.0 and availableMemoryGB() is not None
+
+    def admit(self, needGB: float = 0.0, label: str = "") -> None:
+        """Wait until the floor and ``needGB`` more are available."""
+        if not self.active:
+            return
+        warned = None
+        while (available := availableMemoryGB()) < self.floorGB + needGB:
+            if warned is None or time.monotonic() - warned > 600:
+                runLog.warning(
+                    f"{label or 'A command'} waits for {self.floorGB + needGB:.1f} GB of memory; {available:.1f} GB "
+                    "are available"
+                )
+                warned = time.monotonic()
+            time.sleep(self.pollSeconds)
+
+    @contextlib.contextmanager
+    def watching(self, process: subprocess.Popen):
+        """Watch ``process`` (started with ``start_new_session``) while the block runs; yields its record."""
+        watched = _Watched(process, time.monotonic())
+        if not self.active:
+            yield watched
+            return
+        with self._lock:
+            self._watched.append(watched)
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._watch, name="armi-memory-guard", daemon=True)
+                self._thread.start()
+        try:
+            yield watched
+        finally:
+            with self._lock:
+                self._watched.remove(watched)
+
+    def _watch(self):
+        while True:
+            time.sleep(self.pollSeconds)
+            with self._lock:
+                if not self._watched:
+                    self._thread = None
+                    return
+                candidates = [w for w in self._watched if not w.evicted and w.process.poll() is None]
+            before = availableMemoryGB()
+            if before is None or before >= self.floorGB or not candidates:
+                continue
+            victim = max(candidates, key=lambda w: w.started)
+            victim.evicted = True
+            runLog.warning(
+                f"{before:.1f} GB of memory left, under the {self.floorGB:.1f} GB floor: stopping process "
+                f"{victim.process.pid} to run it again later"
+            )
+            worker.killGroup(victim.process)
+            time.sleep(min(self.pollSeconds, 2.0))
+            victim.freedGB = max((availableMemoryGB() or before) - before, 0.5)
+
+
+#: The guard every :py:class:`LocalRunner` command runs under.
+memoryGuard = MemoryGuard()
+
+
 class LocalRunner(SuiteRunner):
     """
     Run jobs and commands as subprocesses on this machine.
 
     Case workers get this interpreter and its ``sys.path``, so tasks and applications importable here (including
-    modules found through ``sys.path`` changes made by a driver script) import the same way in the workers.
+    modules found through ``sys.path`` changes made by a driver script) import the same way in the workers. Every
+    command runs under the :py:data:`memoryGuard`.
 
     Parameters
     ----------
@@ -316,6 +430,17 @@ class LocalRunner(SuiteRunner):
             self.env.setdefault("OMP_NUM_THREADS", str(threadsPerJob))
 
     def runCommand(self, directory, argv, timeout=None, stdin=None, stdout=None) -> int:
+        needGB = 0.0
+        for _attempt in range(memoryGuard.maxEvictions + 1):
+            memoryGuard.admit(needGB, label=f"{argv[0]} in {directory}")
+            code, watched = self._runOnce(directory, argv, timeout, stdin, stdout)
+            if not watched.evicted:
+                return code
+            needGB = watched.freedGB
+            runLog.warning(f"{argv[0]} in {directory} was stopped for memory; it runs again with {needGB:.1f} GB free")
+        return OUT_OF_MEMORY
+
+    def _runOnce(self, directory, argv, timeout, stdin, stdout):
         env = {**os.environ, **self.env, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}
         with contextlib.ExitStack() as files:
             inFile = files.enter_context(open(os.path.join(directory, stdin))) if stdin else subprocess.DEVNULL
@@ -329,11 +454,12 @@ class LocalRunner(SuiteRunner):
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
-            try:
-                return process.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                worker.killGroup(process)
-                return TIMED_OUT
+            with memoryGuard.watching(process) as watched:
+                try:
+                    return process.wait(timeout=timeout), watched
+                except subprocess.TimeoutExpired:
+                    worker.killGroup(process)
+                    return TIMED_OUT, watched
 
 
 class SshRunner(SuiteRunner):
@@ -362,6 +488,13 @@ class SshRunner(SuiteRunner):
     syncEvery : float, optional
         Seconds between copies of the directory back here while its command runs, so its progress (logs, a database
         written as it goes) can be followed locally. By default it is copied back only when the command ends.
+    sshOptions : list of str, optional
+        More ``ssh`` options, for rsync's connections too, e.g. ``["-F", "~/.ssh/cluster-config"]``.
+    connect : str, optional
+        A local shell command that makes ``ssh`` to the host work, run before connecting when it has not run for
+        ``connectEvery`` seconds: refreshing a short-lived SSH certificate, say.
+    connectEvery : float
+        Seconds a ``connect`` lasts.
     """
 
     def __init__(
@@ -376,6 +509,9 @@ class SshRunner(SuiteRunner):
         timeout=None,
         rerun=False,
         syncEvery: float | None = None,
+        sshOptions: Sequence[str] = (),
+        connect: str | None = None,
+        connectEvery: float = 1800.0,
     ):
         super().__init__(maxWorkers, timeout, rerun)
         self.host = host
@@ -385,6 +521,11 @@ class SshRunner(SuiteRunner):
         self.pythonPath = pythonPath or []
         self.localRoot = localRoot
         self.syncEvery = syncEvery
+        self.sshOptions = [os.path.expanduser(o) for o in sshOptions]
+        self.connect = connect
+        self.connectEvery = connectEvery
+        self._connected = None
+        self._connectLock = threading.Lock()
 
     def plan(self, suite):
         jobs = super().plan(suite)
@@ -424,12 +565,7 @@ class SshRunner(SuiteRunner):
                 break
             except subprocess.TimeoutExpired:
                 # a copy taken mid-write is replaced by the next one, so a failure here is not worth stopping for
-                subprocess.run(
-                    ["rsync", "-a", f"{self.host}:{remote}/", directory + "/"],
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
+                self._rsync(f"{self.host}:{remote}/", directory + "/", check=False, quiet=True)
         elapsed = time.monotonic() - start
         self._rsync(f"{self.host}:{remote}/", directory + "/")
         return TIMED_OUT if _timedOut(returnCode, timeout, elapsed) else returnCode
@@ -438,17 +574,44 @@ class SshRunner(SuiteRunner):
         remote = os.path.join(self.remoteDirectory(directory), worker.STOP_FILE)
         self._ssh(f"touch {shlex.quote(remote)}")
 
+    def ensureConnected(self) -> None:
+        """Run ``connect`` if it has not run within ``connectEvery`` seconds."""
+        if not self.connect:
+            return
+        with self._connectLock:
+            if self._connected is not None and time.monotonic() - self._connected < self.connectEvery:
+                return
+            subprocess.run(self.connect, shell=True, check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+            self._connected = time.monotonic()
+
+    def sshCommand(self) -> list[str]:
+        """``ssh`` with this runner's options, before the host."""
+        return ["ssh", "-o", "BatchMode=yes", *self.sshOptions]
+
     def _sshStart(self, command) -> subprocess.Popen:
-        return subprocess.Popen(["ssh", "-o", "BatchMode=yes", self.host, command], stdin=subprocess.DEVNULL)
+        self.ensureConnected()
+        return subprocess.Popen([*self.sshCommand(), self.host, command], stdin=subprocess.DEVNULL)
 
-    def _ssh(self, command, check=True) -> int:
+    def _ssh(self, command, check=True, capture=False) -> subprocess.CompletedProcess:
+        self.ensureConnected()
         return subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", self.host, command], check=check, stdin=subprocess.DEVNULL
-        ).returncode
+            [*self.sshCommand(), self.host, command],
+            check=check,
+            stdin=subprocess.DEVNULL,
+            capture_output=capture,
+            text=capture,
+        )
 
-    @staticmethod
-    def _rsync(source, destination):
-        subprocess.run(["rsync", "-a", source, destination], check=True, stdin=subprocess.DEVNULL)
+    def _rsync(self, source, destination, check=True, quiet=False):
+        self.ensureConnected()
+        output = subprocess.DEVNULL if quiet else None
+        subprocess.run(
+            ["rsync", "-a", "-e", shlex.join(self.sshCommand()), source, destination],
+            check=check,
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=output,
+        )
 
 
 class SlurmRunner(SuiteRunner):
