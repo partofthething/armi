@@ -270,6 +270,14 @@ class TestRunCommands(unittest.TestCase):
             with open(os.path.join("b", "deck.out")) as f:
                 self.assertEqual(f.read(), "deck b\n")
 
+    def test_aCommandKilledFromOutsideIsNotATimeout(self):
+        """SIGKILL from outside (an out-of-memory kill, say) gives -9, which must not read as a timeout."""
+        with TemporaryDirectoryChanger():
+            os.makedirs("killed")
+            code = LocalRunner(maxWorkers=1).runCommand("killed", ["sh", "-c", "kill -9 $$"])
+            self.assertEqual(code, -9)
+            self.assertNotIn(code, (TIMED_OUT, SKIPPED, LOST))
+
     def test_orderedCommands(self):
         with TemporaryDirectoryChanger():
             for name in "abcd":

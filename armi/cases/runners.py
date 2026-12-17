@@ -52,15 +52,18 @@ from armi import runLog
 from armi.cases import tasks
 from armi.utils import caseWorker as worker
 
+# The runners' own return codes sit below every code a command can return: ``subprocess`` gives a command ended by
+# signal N the code -N, so a command killed from outside (SIGKILL, -9) must not read as one of these.
+
 #: What :py:meth:`SuiteRunner.runCommand` returns for a command killed at its timeout.
-TIMED_OUT = -9
+TIMED_OUT = -1000
 
 #: What :py:meth:`SuiteRunner.runCommands` returns for a command not run because one it runs after failed.
-SKIPPED = -2
+SKIPPED = -1001
 
 #: What :py:class:`SlurmRunner` returns for a job that ended without recording an exit code (cancelled, say, or
 #: killed at the batch system's time limit).
-LOST = -1
+LOST = -1002
 
 
 def _timedOut(returnCode: int, timeout: float | None, elapsed: float | None) -> bool:
