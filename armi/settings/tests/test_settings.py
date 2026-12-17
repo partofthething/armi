@@ -165,6 +165,16 @@ class TestAddingOptions(unittest.TestCase):
         self.assertEqual(cs["burnSteps"], 2)
         self.assertEqual(cs[CONF_NEUTRONICS_KERNEL], "MCNP")
 
+    def test_theDefaultStaysValidWhenAPluginAddsAnOption(self):
+        """A setting whose default means "none of them" keeps it once a plugin adds the first option."""
+        s = setting.Setting("kernel", default="", description="Whatever", options=[], enforcedOptions=True)
+        s.setValue("anything")  # no options yet: nothing is enforced
+        s.addOption(setting.Option("CODE", "kernel"))
+        s.setValue("")
+        s.setValue("CODE")
+        with self.assertRaises(vol.Invalid):
+            s.setValue("OTHER")
+
     def test_illDefinedOptions(self):
         """Test an edge case where the Setting was ill-defined."""
         s = setting.Setting(
