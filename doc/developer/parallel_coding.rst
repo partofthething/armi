@@ -263,6 +263,8 @@ every backend. External code runs that need no reactor at all (one input deck pe
 Long runs on other machines
 ===========================
 
+The user guide's :ref:`launching-runs` compares the runners with launches, with diagrams; this is the short version.
+
 A run that lasts hours should not depend on the terminal that started it, nor on the code it was started from staying
 as it was. Three pieces in :py:mod:`armi.cases` take care of that:
 

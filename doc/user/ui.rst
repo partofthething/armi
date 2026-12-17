@@ -1,3 +1,5 @@
+.. _armi-ui:
+
 ***********
 The ARMI UI
 ***********
@@ -141,6 +143,8 @@ Running the case
   give.
 
 Ctrl+Enter runs it again wherever the last one went, without asking. The form remembers its answers in the browser.
+Each target waits on the run from this session. For a study that should carry on for hours with nobody connected, on
+frozen code, launch it instead (:ref:`launching-runs`).
 
 A run is a :py:class:`~armi.cases.suite.CaseSuite` of one case, handed to the matching
 :py:mod:`~armi.cases.runners` backend, so it behaves like any case in a suite: the application the UI was started with
