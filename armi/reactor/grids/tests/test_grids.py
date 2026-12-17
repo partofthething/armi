@@ -464,6 +464,14 @@ class TestHexGrid(unittest.TestCase):
         self.assertEqual(label2, "012-005-005")
         self.assertEqual(grids.locatorLabelToIndices(label2), (12, 5, 5))
 
+    def test_labelWithNegativeIndices(self):
+        """A full Cartesian core centred on (0, 0) has negative indices in its labels."""
+        grid = grids.CartesianGrid.fromRectangle(1.0, 1.0, symmetry="full")
+        for indices in [(-1, -3), (3, -1), (-2, 0), (0, 0)]:
+            label = grid.getLabel(indices)
+            self.assertEqual(grids.locatorLabelToIndices(label), (*indices, None))
+        self.assertEqual(grids.locatorLabelToIndices("-01--03-002"), (-1, -3, 2))
+
     def test_overlapsWhichSymmetryLine(self):
         grid = grids.HexGrid.fromPitch(1.0)
         self.assertEqual(
