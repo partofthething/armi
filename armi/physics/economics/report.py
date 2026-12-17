@@ -27,7 +27,9 @@ from matplotlib.ticker import MaxNLocator
 from armi.physics.economics import fuelCost, levelized, summary
 
 #: One color per cost category, in a fixed order (a CVD-checked categorical palette).
-CATEGORY_COLORS = dict(zip(fuelCost.COST_CATEGORIES, ("#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4")))
+CATEGORY_COLORS = dict(
+    zip(fuelCost.COST_CATEGORIES, ("#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#7d5ccf", "#e87ba4"))
+)
 
 #: Short names of the cost categories for legends and narrow columns.
 SHORT_LABELS = {
@@ -35,6 +37,7 @@ SHORT_LABELS = {
     "conversion": "Conversion",
     "enrichment": "Enrichment",
     "fabrication": "Fabrication",
+    "hardware": "Hardware",
     "backEnd": "Spent fuel",
 }
 
@@ -367,7 +370,7 @@ def _summaryPage(page, lc):
     levelized = lc.lcoeByCategory()
     barTop, barHeight = y - 0.35, 0.3
     x = MARGIN
-    for cat in fuelCost.COST_CATEGORIES:
+    for cat in lc.categories:
         width = CONTENT_WIDTH * levelized[cat] / lc.lcoe
         page.box(x, barTop - barHeight, max(width - 0.025, 0.01), barHeight, color=CATEGORY_COLORS[cat], radius=0.03)
         share = levelized[cat] / lc.lcoe
@@ -376,8 +379,8 @@ def _summaryPage(page, lc):
             page.text(x + 0.08, barTop - barHeight / 2 - 0.035, f"{share:.0%}", size=8, weight="bold", color=ink)
         x += width
     legendY = barTop - barHeight - 0.25
-    legendWidth = CONTENT_WIDTH / len(fuelCost.COST_CATEGORIES)
-    for i, cat in enumerate(fuelCost.COST_CATEGORIES):
+    legendWidth = CONTENT_WIDTH / len(lc.categories)
+    for i, cat in enumerate(lc.categories):
         lx = MARGIN + i * legendWidth
         page.box(lx, legendY - 0.01, 0.09, 0.09, color=CATEGORY_COLORS[cat], radius=0.015)
         page.text(lx + 0.15, legendY, SHORT_LABELS[cat], size=7.5, color=SECONDARY)
@@ -398,6 +401,7 @@ def _summaryPage(page, lc):
         "conversion": f"{core.feed / 1e3:,.1f} tU",
         "enrichment": f"{core.swu / 1e3:,.1f} tSWU",
         "fabrication": f"{core.heavyMetal / 1e3:,.2f} tHM",
+        "hardware": f"{len(core.unitCosts.items)} item(s)",
         "backEnd": f"{lc.totalGeneration / 1e6:,.1f} TWh, life",
     }
     columns = [
@@ -419,10 +423,10 @@ def _summaryPage(page, lc):
             f"{levelized[cat]:.2f}",
             f"{levelized[cat] / lc.lcoe:.0%}",
         ]
-        for cat in fuelCost.COST_CATEGORIES
+        for cat in lc.categories
     ]
     total = ["Total", "", "", f"{core.total / 1e6:,.2f}", f"{lc.totalSpend / 1e6:,.1f}", f"{lc.lcoe:.2f}", "100%"]
-    y = page.table(y - 0.12, columns, rows, total, swatches=[CATEGORY_COLORS[c] for c in fuelCost.COST_CATEGORIES])
+    y = page.table(y - 0.12, columns, rows, total, swatches=[CATEGORY_COLORS[c] for c in lc.categories])
 
     # key points
     points = summary.keyPoints(lc)
@@ -566,7 +570,7 @@ def _cashFlowPage(page, lc):
         y, "Cumulative fuel spend", f"$M, undiscounted, as paid; {summary.money(lc.totalSpend)} over the plant's life"
     )
     legendY = y - 0.36
-    for i, cat in enumerate(fuelCost.COST_CATEGORIES):
+    for i, cat in enumerate(lc.categories):
         lx = MARGIN + i * 1.2
         page.box(lx, legendY - 0.01, 0.09, 0.09, color=CATEGORY_COLORS[cat], radius=0.015)
         page.text(lx + 0.15, legendY, SHORT_LABELS[cat], size=7.5, color=SECONDARY)
@@ -575,7 +579,7 @@ def _cashFlowPage(page, lc):
     t0 = times[0]
     times = np.array(times)
     lower = np.zeros_like(times)
-    for cat in fuelCost.COST_CATEGORIES:
+    for cat in lc.categories:
         upper = lower + np.array(paid[cat])
         ax.fill_between(times, lower, upper, color=CATEGORY_COLORS[cat], linewidth=0, step=None)
         lower = upper

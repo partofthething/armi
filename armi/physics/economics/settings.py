@@ -33,6 +33,7 @@ CONF_ECON_LEAD_ORE = "econLeadTimeOre"
 CONF_ECON_LEAD_CONVERSION = "econLeadTimeConversion"
 CONF_ECON_LEAD_ENRICHMENT = "econLeadTimeEnrichment"
 CONF_ECON_LEAD_FABRICATION = "econLeadTimeFabrication"
+CONF_ECON_COST_ITEMS = "econCostItems"
 
 #: Fuel forms with their own fabrication cost, and the setting that holds it.
 FUEL_FORMS = {
@@ -205,6 +206,17 @@ def defineSettings():
             label="Fabrication lead time (y)",
             description="Years before the fuel is loaded that fabrication is paid for.",
         ),
+        setting.Setting(
+            CONF_ECON_COST_ITEMS,
+            default={},
+            label="Priced hardware",
+            description=(
+                "Parts of the fuel and core priced on their own, by name. Each has a `price` in dollars and `per`: "
+                "`pin`, `assembly` or `kg` of the `component` named, counted in every charge of fresh fuel (a "
+                "burnable absorber rod's premium over a fuel rod), or `each` for `count` items bought for the "
+                "plant and replaced every `lifeYears` (control assemblies)."
+            ),
+        ),
     ]
 
 
@@ -225,6 +237,13 @@ def defineValidators(inspector):
                 inspector.NO_ACTION,
             )
             for name in (CONF_ECON_BACK_END_COST, *LEAD_TIMES.values())
+        ),
+        Query(
+            lambda: not _costItemsValid(cs),
+            f"`{CONF_ECON_COST_ITEMS}` must give each item a `price` and a `per` of pin, assembly, kg or each, "
+            "with the `component` counted for all but `each`.",
+            "",
+            inspector.NO_ACTION,
         ),
         Query(
             lambda: not cs[CONF_ECON_TAILS_ASSAY] < cs[CONF_ECON_FEED_ASSAY],
@@ -248,3 +267,13 @@ def defineValidators(inspector):
             )
         ),
     ]
+
+
+def _costItemsValid(cs) -> bool:
+    from armi.physics.economics.fuelCost import CostItem
+
+    try:
+        CostItem.fromSettings(cs)
+    except (TypeError, ValueError):
+        return False
+    return True

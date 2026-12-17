@@ -113,6 +113,11 @@ report for core designers and decision makers alike. Turn it on with ``econFuelC
   the capacity factor, and the bridge from undiscounted to levelized cost.
 * UO\ :sub:`2`, U-metal and TRISO each have their own fabrication price, the fuel form is detected from the materials,
   and every price is a setting.
+* **Absorbers and hardware** (``econCostItems``): burnable absorber rods and the like priced per pin, assembly or kg
+  in every charge of fresh fuel, and control assemblies bought for the plant and replaced at the end of their life.
+* **A computed cycle length:** ``FuelCycleCost.withFullPowerDays`` (and the interface's ``setFullPowerDays``)
+  levelizes over the full-power days the core actually reaches rather than the length the run was set to, and the
+  natural uranium per GWh goes to the core parameter ``fuelCycleNaturalUranium``.
 
 .. figure:: /.static/economicsFuelCycleReport.png
    :width: 100%

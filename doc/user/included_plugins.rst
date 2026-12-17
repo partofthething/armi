@@ -89,6 +89,7 @@ Over the plant's life:
   run. Otherwise each later cycle is projected to buy ``econReloadFraction`` of the initial core: 1 for whole-core
   refueling, about 1/n for an n-batch core.
 * **Spent fuel**, as a fee on every MWh generated.
+* **Absorbers and hardware**, priced on their own with ``econCostItems`` (see below).
 * **Timing.** Each front-end step is paid its lead time before the fuel it makes is loaded, and electricity is
   credited at each cycle's midpoint.
 * **The levelized fuel cycle cost** in $/MWh, discounted at ``econDiscountRate``, alongside the undiscounted
@@ -97,7 +98,8 @@ Over the plant's life:
 * **Fuel utilization:** discharge burnup, specific power, natural uranium and separative work per GWh, and energy
   per kilogram of natural uranium.
 
-The results go to the run log, to the core parameters ``fuelCostInitialCore`` and ``fuelCostLcoe``, and, with
+The results go to the run log, to the core parameters ``fuelCostInitialCore``, ``fuelCostLcoe`` and
+``fuelCycleNaturalUranium`` (kg of natural uranium per GWh of net electricity), and, with
 ``econFuelCostReport``, to a four-page PDF:
 
 1. **Summary:** the headline numbers, the initial core traced from the mine to spent fuel, where each $/MWh goes,
@@ -151,6 +153,23 @@ your own.
 The plant's power, cycle lengths and capacity factors come from the usual case settings (``power``,
 ``cycleLength`` or ``cycleLengths``, ``availabilityFactor`` and ``powerFractions``).
 
+Absorbers and hardware
+----------------------
+Parts of the fuel or core with a price of their own go in ``econCostItems``, by name. An item priced ``per`` pin,
+assembly or kg is counted on the components it names in every charge of fresh fuel, and bought with it; a pin is one
+of the component's multiplicity, counted once for the assembly however many axial blocks the rod runs through. An
+item priced ``each`` is bought for the plant: ``count`` of them at first startup, bought again every ``lifeYears``,
+with the unused life of the last one credited back when the last cycle ends. All are paid when fabrication is, and
+make up the ``hardware`` step::
+
+    settings:
+      econCostItems:
+        gadolinia rods: {price: 150, per: pin, component: gadolinia fuel}   # premium over a fuel rod
+        control assemblies: {price: 120000, per: each, count: 9, lifeYears: 15}
+
+Count a control assembly as an ``each`` item rather than on its absorber: a model that inserts the rods only when
+it solves a rodded state may not hold the absorber at all at startup.
+
 Using it from Python
 --------------------
 The same calculation works on any reactor model, for studies that compare designs or prices without a run:
@@ -166,3 +185,11 @@ The same calculation works on any reactor model, for studies that compare design
 
     # re-price without rebuilding anything
     cheaper = cost.repriced(cost.unitCosts.scaled("enrichment", 0.8))
+
+    # levelize over the cycle the core actually reaches (e.g. where it can no longer be held critical),
+    # rather than the length the settings ran it for
+    reached = cost.withFullPowerDays(1450.0)
+    print(f"{reached.lcoe:.2f} $/MWh, {reached.naturalUraniumPerGWh:.1f} kg natural U per GWh")
+
+During a run, an interface that finds the cycle length can do the same with the economics interface's
+``setFullPowerDays``, which reports the cost again and updates the core parameters.

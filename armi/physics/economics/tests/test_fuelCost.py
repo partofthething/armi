@@ -173,6 +173,86 @@ class TestFuelCost(unittest.TestCase):
         with directoryChangers.TemporaryDirectoryChanger():
             levelized = economicsInterface.costCore(self.r.core, self.cs)
             self.assertEqual(report.writeFuelCostReport(levelized, "cost.pdf"), "cost.pdf")
+            cs = self._withItems(
+                rods={"price": 100.0, "per": "pin", "component": "fuel"},
+                control={"price": 1e5, "per": "each", "count": 10, "lifeYears": 2.0},
+            )
+            withItems = economicsInterface.costCore(self.r.core, cs)
+            self.assertEqual(report.writeFuelCostReport(withItems, "items.pdf"), "items.pdf")
+
+    def _withItems(self, **items):
+        return self.cs.modified(newSettings={econSettings.CONF_ECON_COST_ITEMS: items})
+
+    def test_itemInventory(self):
+        """A pin item counts each fuel assembly's pins once, however many axial blocks the rods run through."""
+        item = fuelCost.CostItem("fuel rods", 10.0, "pin", "fuel")
+        pins = assemblies = 0.0
+        for a in self.r.core:
+            perBlock = [c.getDimension("mult") / b.getSymmetryFactor() for b in a for c in b if c.name == "fuel"]
+            if perBlock:
+                pins += max(perBlock)
+                assemblies += 1.0 / max(b.getSymmetryFactor() for b in a if b.getComponentByName("fuel"))
+        quantities = fuelCost.itemInventory(self.r.core, [item, fuelCost.CostItem("a", 1.0, "assembly", "fuel")])
+        self.assertGreater(pins, 0.0)
+        self.assertAlmostEqual(quantities["fuel rods"], pins * self.r.core.powerMultiplier)
+        self.assertAlmostEqual(quantities["a"], assemblies * self.r.core.powerMultiplier)
+        kg = fuelCost.itemInventory(self.r.core, [fuelCost.CostItem("kg", 1.0, "kg", "fuel")])["kg"]
+        fuelMass = sum(c.getMass() for b in self.r.core.iterBlocks() for c in b if c.name == "fuel")
+        self.assertAlmostEqual(kg, fuelMass * self.r.core.powerMultiplier / 1000.0)
+
+    def test_pinItemsInEveryCharge(self):
+        """Hardware counted in the fuel is bought again with every reload."""
+        cs = self._withItems(rods={"price": 100.0, "per": "pin", "component": "fuel"})
+        lc = economicsInterface.costCore(self.r.core, cs)
+        pins = lc.charges[0].items["rods"]
+        self.assertAlmostEqual(lc.spendByCategory()["hardware"], 4 * 100.0 * pins)
+        self.assertEqual(lc.categories, fuelCost.COST_CATEGORIES)
+        self.assertAlmostEqual(lc.lcoeByItem()["rods"], lc.lcoeByCategory()["hardware"])
+        plain = economicsInterface.costCore(self.r.core, self.cs)
+        self.assertNotIn("hardware", plain.categories)
+        self.assertAlmostEqual(lc.lcoe - plain.lcoe, lc.lcoeByCategory()["hardware"])
+        self.assertIn("rods $", economicsInterface.summarize(lc))
+
+    def test_plantItemsReplacedWithCredit(self):
+        """Items bought for the plant are replaced every life, and the unused life of the last is credited back."""
+        cs = self._withItems(control={"price": 1e5, "per": "each", "count": 10, "lifeYears": 2.0})
+        lc = economicsInterface.costCore(self.r.core, cs)
+        years = 4 * 400.0 / 365.25
+        flows = lc.itemCashFlows(lc.unitCosts.items[0])
+        self.assertEqual(len(flows), 4)  # bought at 0, 2 and 4 years, credited at the end
+        self.assertAlmostEqual(sum(f for _, f in flows), 3e6 - 1e6 * (6.0 - years) / 2.0)
+        self.assertAlmostEqual(flows[-1][0], years)
+
+        once = self._withItems(control={"price": 1e5, "per": "each", "count": 10})
+        self.assertAlmostEqual(economicsInterface.costCore(self.r.core, once).spendByCategory()["hardware"], 1e6)
+
+    def test_badItems(self):
+        with self.assertRaises(ValueError):
+            fuelCost.CostItem("x", 1.0, "rod", "fuel")
+        with self.assertRaises(ValueError):
+            fuelCost.CostItem("x", 1.0, "pin")
+
+    def test_fullPowerDays(self):
+        """Levelizing over a shorter cycle buys the same fuel for less electricity."""
+        lc = economicsInterface.costCore(self.r.core, self.cs)
+        cf = lc.cycles[0].capacityFactor
+        short = lc.withFullPowerDays(200.0 * cf)
+        self.assertAlmostEqual(short.totalGeneration, lc.totalGeneration / 2)
+        self.assertAlmostEqual(short.years, lc.years / 2)
+        self.assertAlmostEqual(short.charges[1].time, short.cycles[1].start)
+        self.assertAlmostEqual(short.naturalUraniumPerGWh, 2 * lc.naturalUraniumPerGWh)
+        self.assertGreater(short.lcoe, lc.lcoe)
+        self.assertAlmostEqual(lc.withFullPowerDays([400.0 * cf] * 4).lcoe, lc.lcoe)
+        with self.assertRaises(ValueError):
+            lc.withFullPowerDays([100.0, 200.0])
+
+    def test_setFullPowerDays(self):
+        interface = economicsInterface.EconomicsInterface(self.r, self.cs)
+        interface.interactInit()
+        before = self.r.core.p.fuelCycleNaturalUranium
+        self.assertGreater(before, 0.0)
+        interface.setFullPowerDays(200.0 * interface.levelizedCost.cycles[0].capacityFactor)
+        self.assertAlmostEqual(self.r.core.p.fuelCycleNaturalUranium, 2 * before)
 
     def test_offByDefault(self):
         cs = self.cs.modified(newSettings={econSettings.CONF_ECON_FUEL_COST: False})

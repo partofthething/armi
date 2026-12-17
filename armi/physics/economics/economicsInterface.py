@@ -65,8 +65,9 @@ class EconomicsInterface(interfaces.Interface):
         if not cycle or not fresh:
             return
         groups = fuelCost.fuelInventory(self.r.core, self.cs[econSettings.CONF_ECON_FUEL_FORM], fresh)
+        items = fuelCost.itemInventory(self.r.core, self.levelizedCost.unitCosts.items, fresh)
         start = self.levelizedCost.cycles[cycle].start
-        self._reloads.append(fuelCost.FuelCharge(start, cycle, groups, f"Reload {cycle}"))
+        self._reloads.append(fuelCost.FuelCharge(start, cycle, groups, f"Reload {cycle}", items))
         heavyMetal = sum(g.heavyMetal for g in groups)
         runLog.info(f"Cycle {cycle} loads {len(fresh)} fresh assemblies, {heavyMetal:,.0f} kgHM.")
 
@@ -75,11 +76,22 @@ class EconomicsInterface(interfaces.Interface):
             self.levelizedCost = self.levelizedCost.withReloads(self._reloads)
             self._publish()
 
+    def setFullPowerDays(self, days):
+        """
+        Levelize over cycles of this many effective full power days (one value, or one per cycle) and report again.
+
+        For an analysis that finds how long the core actually runs (where it can no longer be held critical, say)
+        rather than taking the length the settings ran it for. Call it at the end of the run, after the reloads are in.
+        """
+        self.levelizedCost = self.levelizedCost.withFullPowerDays(days)
+        self._publish()
+
     def _publish(self):
         """Put the cost on the reactor, log it and write the report."""
         lc = self.levelizedCost
         self.r.core.p.fuelCostInitialCore = lc.fuelCost.total
         self.r.core.p.fuelCostLcoe = lc.lcoe
+        self.r.core.p.fuelCycleNaturalUranium = lc.naturalUraniumPerGWh
         if self.fromRun and lc.source != "run":
             return
         runLog.info(summarize(lc))
@@ -94,7 +106,8 @@ def costCore(core, cs) -> fuelCost.FuelCycleCost:
     """Cost a core's fuel at the case settings' prices, with projected reloads, over the plant's cycles."""
     unitCosts = fuelCost.UnitCosts.fromSettings(cs)
     groups = fuelCost.fuelInventory(core, cs[econSettings.CONF_ECON_FUEL_FORM])
-    return fuelCost.FuelCycleCost.projected(groups, unitCosts, cs)
+    items = fuelCost.itemInventory(core, unitCosts.items)
+    return fuelCost.FuelCycleCost.projected(groups, unitCosts, cs, items)
 
 
 def summarize(lc: fuelCost.FuelCycleCost) -> str:
@@ -137,7 +150,7 @@ def summarize(lc: fuelCost.FuelCycleCost) -> str:
     levelized = lc.lcoeByCategory()
     stepRows = [
         [fuelCost.CATEGORY_LABELS[cat], initial.get(cat, 0.0) / 1e6, lifetime[cat] / 1e6, levelized[cat]]
-        for cat in fuelCost.COST_CATEGORIES
+        for cat in lc.categories
     ]
     stepRows.append(["Total", core.total / 1e6, lc.totalSpend / 1e6, lc.lcoe])
 
@@ -171,10 +184,14 @@ def summarize(lc: fuelCost.FuelCycleCost) -> str:
                 floatFmt=".2f",
             ),
             lc.describeLcoe(),
+            *(
+                [", ".join(f"{name} ${value:.2f}" for name, value in lc.lcoeByItem().items()) + " ($/MWh)"]
+                if lc.unitCosts.items
+                else []
+            ),
             f"Over {len(lc.cycles)} cycle(s), {lc.years:.2f} years at {lc.electricPowerMW:.1f} MWe, "
             f"{lc.totalGeneration / 1e6:,.2f} TWh; discharge burnup {lc.dischargeBurnup:,.1f} GWd/tHM (life average), "
-            f"{sum(c.oreUranium for c in lc.costs) / (lc.totalGeneration / 1e3):,.2f} kgU natural and "
-            f"{sum(c.swu for c in lc.costs) / (lc.totalGeneration / 1e3):,.2f} kg-SWU per GWh(e)",
+            f"{lc.naturalUraniumPerGWh:,.2f} kgU natural and {lc.swuPerGWh:,.2f} kg-SWU per GWh(e)",
             f"Prices: {lc.unitCosts.describe()}",
         ]
     )

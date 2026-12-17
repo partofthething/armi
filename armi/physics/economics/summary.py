@@ -133,6 +133,8 @@ def unitPrice(category: str, core) -> str:
     if category == "fabrication":
         prices = {u.fabricationPerKgHM[g.group.form] for g in core.groups}
         return f"${prices.pop():,.0f}/kgHM" if len(prices) == 1 else "by form"
+    if category == "hardware":
+        return "by item"
     return f"${u.backEndPerMWh:.2f}/MWh"
 
 
@@ -193,7 +195,7 @@ def cumulativeSpend(lc, points: int = 600):
     t1 = lc.years
     times = [t0 + (t1 - t0) * k / (points - 1) for k in range(points)]
     paid = {}
-    for cat in fuelCost.COST_CATEGORIES:
+    for cat in lc.categories:
         if cat == "backEnd":
             rate = lc.unitCosts.backEndPerMWh * lc.electricPowerMW * 24 * levelized.DAYS_PER_YEAR / 1e6
             paid[cat] = [
