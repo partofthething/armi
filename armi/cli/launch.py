@@ -1,0 +1,92 @@
+"""Start runs on a host and follow them: ``armi launch`` and ``armi launches`` (see :py:mod:`armi.cases.launches`)."""
+
+import argparse
+import json
+
+from armi.cli.entryPoint import EntryPoint
+
+
+class LaunchCommand(EntryPoint):
+    """
+    Start a command on a host as a named launch, detached, on frozen code.
+
+    e.g. ``armi launch big-vm study-b7 --inputs models/study --after lattices -- python study.py run hzp``
+    """
+
+    name = "launch"
+
+    def addOptions(self):
+        self.parser.add_argument("host", help="A host of the hosts file (ARMI_HOSTS, or ~/.config/armi/hosts.yaml).")
+        self.parser.add_argument("launchName", help="The launch's name, unique on the host.")
+        self.parser.add_argument("--inputs", help="A local directory copied into the launch directory first.")
+        self.parser.add_argument("--cwd", help="Where the command runs, relative to the launch directory.")
+        self.parser.add_argument("--after", nargs="+", default=[], help="Launches on the host to wait for.")
+        self.parser.add_argument("--env", nargs="+", default=[], metavar="NAME=VALUE", help="More environment.")
+        self.parser.add_argument(
+            "--repository", nargs="+", default=[], help="More git working trees to freeze with the application's."
+        )
+        self.parser.add_argument("--no-freeze", action="store_true", help="Use the host's code, not frozen code.")
+        self.parser.add_argument("argv", nargs=argparse.REMAINDER, help="The command, after --.")
+
+    def invoke(self):
+        from armi.cases import hosts, launches
+
+        argv = self.args.argv[1:] if self.args.argv[:1] == ["--"] else self.args.argv
+        if not argv:
+            self.parser.error("Give the command to launch after --")
+        env = dict(item.split("=", 1) for item in self.args.env)
+        launches.launch(
+            hosts.host(self.args.host),
+            self.args.launchName,
+            argv,
+            inputs=self.args.inputs,
+            cwd=self.args.cwd,
+            after=self.args.after,
+            env=env,
+            freezeCode=not self.args.no_freeze,
+            repositories=self.args.repository,
+        )
+        return 0
+
+
+class LaunchesCommand(EntryPoint):
+    """List the launches on a host, or follow one: its status, its log, waiting for it or stopping it."""
+
+    name = "launches"
+
+    def addOptions(self):
+        self.parser.add_argument("host", help="A host of the hosts file.")
+        self.parser.add_argument("launchName", nargs="?", help="One launch; all of them if not given.")
+        self.parser.add_argument("--log", type=int, metavar="LINES", help="Show the end of its log.")
+        self.parser.add_argument("--wait", action="store_true", help="Wait for it to finish.")
+        self.parser.add_argument("--stop", action="store_true", help="Stop it.")
+        self.parser.add_argument("--json", action="store_true", help="Print the status as JSON.")
+
+    def invoke(self):
+        from armi.cases import hosts, launches
+
+        host = hosts.host(self.args.host)
+        if not self.args.launchName:
+            for name, status in sorted(launches.launches(host).items()):
+                print(_summary(name, status))
+            return 0
+        launch = launches.Launch(host, self.args.launchName)
+        if self.args.stop:
+            launch.stop()
+        status = launch.wait() if self.args.wait else launch.status()
+        print(json.dumps(status, indent=1) if self.args.json else _summary(launch.name, status))
+        if self.args.log:
+            print(launch.log(self.args.log))
+        return 0 if status["state"] in ("done", "waiting", "running") else 1
+
+
+def _summary(name: str, status: dict) -> str:
+    when = status.get("finished") or status.get("heartbeat") or status.get("started") or status.get("submitted", "")
+    extra = ""
+    if status.get("exitCode") not in (None, 0):
+        extra = f" (exit {status['exitCode']})"
+    if status.get("reason"):
+        extra = f" ({status['reason']})"
+    if status.get("availableMemoryGB") is not None and status.get("state") == "running":
+        extra += f", {status['availableMemoryGB']} GB free"
+    return f"{name:32s} {status.get('state', 'unknown'):8s} {when}{extra}"

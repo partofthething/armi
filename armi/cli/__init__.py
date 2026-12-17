@@ -55,6 +55,7 @@ class EntryPointsPlugin(plugins.ArmiPlugin):
             clone,
             compareCases,
             gui,
+            launch,
             migrateInputs,
             modify,
             reportsEntryPoint,
@@ -73,6 +74,8 @@ class EntryPointsPlugin(plugins.ArmiPlugin):
         entryPoints.append(run.RunEntryPoint)
         entryPoints.append(runSuite.RunSuiteCommand)
         entryPoints.append(gui.GuiEntryPoint)
+        entryPoints.append(launch.LaunchCommand)
+        entryPoints.append(launch.LaunchesCommand)
 
         # testing
         entryPoints.append(cleanTemps.CleanTemps)
