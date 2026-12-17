@@ -157,7 +157,8 @@ def launch(
     after : list of str
         Launches on the same host this one waits for.
     env : dict, optional
-        More environment variables, over the host's own.
+        More environment variables, over the host's own. A value starting ``~/`` is under the home directory on the
+        host.
     freezeCode : bool
         Run on frozen code (the default), or on whatever the host's environment imports.
     repositories : list of str
