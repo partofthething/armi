@@ -23,4 +23,10 @@ def getEconomicsParameterDefinitions():
             description="Levelized fuel cost of electricity over the plant's cycles",
         )
 
+        pb.defParam(
+            "fuelCycleNaturalUranium",
+            units="kg/GWh",
+            description="Natural uranium bought over the plant's cycles, per GWh of net electricity",
+        )
+
     return {Core: pDefs}
