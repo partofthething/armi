@@ -13,6 +13,7 @@ ARMI input files, running various kinds of ARMI runs, analyzing ARMI output file
 
    inputs
    ui
+   launching_runs
    included_plugins
    outputs
    settings_report
