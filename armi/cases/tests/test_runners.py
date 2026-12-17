@@ -479,7 +479,7 @@ class TestSshRunnerFollowing(unittest.TestCase):
         with mock.patch("subprocess.run") as run:
             runner._ssh("true")
             runner._ssh("true")
-        connects = [c for c in run.call_args_list if c.args[0] == "refresh-cert"]
+        connects = [c for c in run.call_args_list if c.args[0] == ["bash", "-c", "refresh-cert"]]
         self.assertEqual(len(connects), 1)
 
     def test_stopIsAFileOnTheHost(self):

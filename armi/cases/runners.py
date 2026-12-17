@@ -491,7 +491,7 @@ class SshRunner(SuiteRunner):
     sshOptions : list of str, optional
         More ``ssh`` options, for rsync's connections too, e.g. ``["-F", "~/.ssh/cluster-config"]``.
     connect : str, optional
-        A local shell command that makes ``ssh`` to the host work, run before connecting when it has not run for
+        A local bash command that makes ``ssh`` to the host work, run before connecting when it has not run for
         ``connectEvery`` seconds: refreshing a short-lived SSH certificate, say.
     connectEvery : float
         Seconds a ``connect`` lasts.
@@ -581,7 +581,9 @@ class SshRunner(SuiteRunner):
         with self._connectLock:
             if self._connected is not None and time.monotonic() - self._connected < self.connectEvery:
                 return
-            subprocess.run(self.connect, shell=True, check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+            subprocess.run(
+                ["bash", "-c", self.connect], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL
+            )
             self._connected = time.monotonic()
 
     def sshCommand(self) -> list[str]:
