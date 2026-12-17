@@ -242,7 +242,11 @@ def _describe(path: str) -> dict:
     if top is None:
         return {}
     relative = os.path.relpath(os.path.abspath(path), top)
+    try:
+        commit = codeSnapshots._git(top, "rev-parse", "--verify", "HEAD")
+    except subprocess.CalledProcessError:
+        commit = None  # a repository with nothing committed yet
     return {
-        "commit": codeSnapshots._git(top, "rev-parse", "HEAD"),
+        "commit": commit,
         "dirty": bool(codeSnapshots._git(top, "status", "--porcelain", "--", relative)),
     }
