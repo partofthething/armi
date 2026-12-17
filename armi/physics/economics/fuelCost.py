@@ -508,7 +508,11 @@ class FuelCycleCost:
         )
 
     def withReloads(self, reloads: list[FuelCharge]) -> "FuelCycleCost":
-        """The same cost with the reloads the run actually loaded in place of the projected ones."""
+        """
+        The same cost with the reloads the run actually loaded in place of the projected ones, each loaded as its
+        cycle starts (so cycles retimed before the reloads came in, by ``withFullPowerDays`` say, still hold).
+        """
+        reloads = [replace(ch, time=self.cycles[ch.cycle].start) for ch in reloads]
         return replace(self, charges=[self.charges[0], *reloads], source="run", reloadFraction=None)
 
     def repriced(self, unitCosts: UnitCosts) -> "FuelCycleCost":
