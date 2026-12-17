@@ -143,7 +143,11 @@ class Setting:
         if schema:
             self.schema = schema
         elif self.options and self.enforcedOptions:
-            self.schema = vol.Schema(vol.In(self.options))
+            # the default is always a valid choice: plugins add options to a setting whose default is "none of them"
+            allowed = list(self.options)
+            if self.default not in allowed:
+                allowed.append(self.default)
+            self.schema = vol.Schema(vol.In(allowed))
         else:
             # Coercion is needed in some GUI instances where lists are getting set as strings.
             if isinstance(self.default, list) and self.default:
@@ -214,6 +218,7 @@ class Setting:
     def changeDefault(self, newDefault: Default):
         """Change the default of a setting, and also the current value."""
         self._default = newDefault.value
+        self._setSchema()
         self.value = newDefault.value
 
     @staticmethod
