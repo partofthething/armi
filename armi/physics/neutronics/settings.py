@@ -138,7 +138,8 @@ def defineSettings():
             default="",
             label="Neutronics Kernel",
             description="The neutronics / depletion solver for global flux solve.",
-            options=[],
+            # None by default, which stays a valid choice once plugins add their kernels.
+            options=[""],
             enforcedOptions=True,
         ),
         setting.Setting(
