@@ -56,28 +56,21 @@ class _Shell:
             done = self.runner._ssh("bash -c " + shlex.quote(command), check=check, capture=capture)
         return (done.stdout or "") if capture else ""
 
-    def copy(self, source: str, destination: str, exclude: Sequence[str] = ()) -> None:
-        """Copy the directory ``source`` here into ``destination`` there."""
-        options = [f"--exclude={pattern}" for pattern in exclude]
+    def copy(self, source: str, destination: str, files: Sequence[str] | None = None) -> None:
+        """Copy the directory ``source`` here into ``destination`` there: all of it, or just ``files`` in it."""
+        options, listing = [], None
+        if files is not None:
+            listing = "\n".join(files) + "\n"
+            options = ["--files-from=-"]
         if self.runner is None:
             os.makedirs(destination, exist_ok=True)
-            subprocess.run(["rsync", "-a", *options, source + "/", destination + "/"], check=True)
-            return
-        self.run(f"mkdir -p {shlex.quote(destination)}")
-        self.runner.ensureConnected()
-        subprocess.run(
-            [
-                "rsync",
-                "-a",
-                "-e",
-                shlex.join(self.runner.sshCommand()),
-                *options,
-                source + "/",
-                f"{self.host.address}:{destination}/",
-            ],
-            check=True,
-            stdin=subprocess.DEVNULL,
-        )
+            target = destination + "/"
+        else:
+            self.run(f"mkdir -p {shlex.quote(destination)}")
+            self.runner.ensureConnected()
+            options += ["-e", shlex.join(self.runner.sshCommand())]
+            target = f"{self.host.address}:{destination}/"
+        subprocess.run(["rsync", "-a", *options, source + "/", target], check=True, input=listing, text=True)
 
     def read(self, path: str) -> str | None:
         text = self.run(f"cat {shlex.quote(path)} 2>/dev/null || true", capture=True)
@@ -151,7 +144,9 @@ def launch(
     Parameters
     ----------
     inputs : str, optional
-        A local directory copied into the launch directory (less any ``.git``) before it starts.
+        A local directory copied into the launch directory before it starts. In a git working tree, only what git
+        sees is copied (tracked files, as they are now, and untracked ones it does not ignore), so the outputs of
+        runs made there stay behind.
     cwd : str, optional
         Where the command runs: relative to the launch directory (the default), or absolute on the host.
     after : list of str
@@ -180,7 +175,7 @@ def launch(
         pythonPath = codeSnapshots.pythonPath(frozen, codeRoot)
     inputRecord = None
     if inputs:
-        shell.copy(os.path.abspath(inputs), directory, exclude=[".git"])
+        shell.copy(os.path.abspath(inputs), directory, files=_inputFiles(inputs))
         inputRecord = {"source": os.path.abspath(inputs), **_describe(inputs)}
 
     job = {
@@ -231,6 +226,14 @@ def launches(host: Host) -> dict[str, dict]:
         except ValueError:
             out[name] = {"state": "unreadable"}
     return out
+
+
+def _inputFiles(path: str) -> list[str] | None:
+    """The files of an inputs directory git sees, relative to it; None (everything) outside a working tree."""
+    if codeSnapshots.repositoryOf(os.path.abspath(path)) is None:
+        return None
+    listing = codeSnapshots._git(os.path.abspath(path), "ls-files", "--cached", "--others", "--exclude-standard", ".")
+    return [f for f in listing.splitlines() if os.path.isfile(os.path.join(path, f))]
 
 
 def _describe(path: str) -> dict:

@@ -45,6 +45,17 @@ class TestLocalLaunches(unittest.TestCase):
         self.assertIn("hello", launch.log())
         self.assertIn("local", launch.log())
 
+    def test_inputsInAWorkingTreeLeaveIgnoredOutputsBehind(self):
+        os.makedirs(os.path.join("inputs", "outputs"))
+        subprocess.run(["git", "init", "-q", "inputs"], check=True)
+        for name, text in (("study.py", "x"), (".gitignore", "outputs/\n"), (os.path.join("outputs", "big"), "y")):
+            with open(os.path.join("inputs", name), "w") as f:
+                f.write(text)
+        launch = self.launch("copy", "ls -a", inputs="inputs")
+        _until(launch, ("done",))
+        self.assertIn("study.py", launch.log())
+        self.assertNotIn("outputs", launch.log())
+
     def test_aChainRunsInOrderAndStopsAtAFailure(self):
         first = self.launch("first", "sleep 1; exit 3")
         second = self.launch("second", "echo ran", after=["first"])
