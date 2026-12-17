@@ -88,7 +88,8 @@ def run(directory: str) -> int:
     if blocker:
         writeStatus(directory, state="skipped", finished=now(), reason=f"{blocker} did not finish")
         return 1
-    env = {**os.environ, **job.get("env", {})}
+    # "~/..." in a value is this host's home, which whoever launched it need not know
+    env = {**os.environ, **{k: os.path.expanduser(v) for k, v in job.get("env", {}).items()}}
     path = job.get("pythonPath", [])
     if path:
         env["PYTHONPATH"] = os.pathsep.join(path + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
