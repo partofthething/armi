@@ -1,13 +1,92 @@
 .. _launching-runs:
 
-*************************
-Launching long runs
-*************************
+*****************************
+Running on other machines
+*****************************
 
-A study that runs for hours on another machine should not depend on the terminal that started it, on the code it was
-started from staying as it was, or on the machine having memory to spare. ARMI launches it, follows it, and keeps it
-inside the machine's memory. Three pieces do this: **hosts** say where runs go, **frozen code** fixes what they run,
-and **launches** start them and keep track of them.
+ARMI can send work off this machine in two different ways, and they combine:
+
+* **A runner sends jobs, and this process waits for them.** A :py:class:`~armi.cases.runners.SuiteRunner` runs each
+  case of a suite, or each code input of a calculation, wherever its backend runs things, and returns when they are
+  done. :py:class:`~armi.cases.runners.LocalRunner` runs them here; :py:class:`~armi.cases.runners.SshRunner` copies
+  each job's directory to another machine, runs it and copies it back; :py:class:`~armi.cases.runners.SlurmRunner`
+  submits each job to a cluster's batch scheduler, whose compute nodes share this file system. The input editor's
+  **Run…** targets are these three (:ref:`the input editor <armi-ui>`).
+* **A launch sends the driver itself, and nothing here waits.** ``armi launch`` starts a whole study (a script, a
+  suite, a run) on a host, detached, on frozen code, and it carries on with nobody connected. Its own runner then runs
+  its jobs where it is.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 16 28 28 28
+
+   * -
+     - :py:class:`~armi.cases.runners.SshRunner`
+     - :py:class:`~armi.cases.runners.SlurmRunner`
+     - ``armi launch``
+   * - What goes
+     - each job's directory
+     - each job, as a batch job (a job array for many)
+     - the driver: the whole study
+   * - Who waits
+     - this process, connected throughout
+     - this process (``sbatch --wait``), on the cluster
+     - nobody: follow it by name with ``armi launches``
+   * - Queueing and resources
+     - ``maxWorkers`` at once
+     - the scheduler's: cores, memory, wall time, priority
+     - ``--after`` chains; the host's memory guard
+   * - Code it runs
+     - what the host imports
+     - what the nodes import
+     - frozen copies, recorded with the results
+   * - Suits
+     - a few jobs to one machine from a session you keep open
+     - many jobs on a cluster
+     - hours-long studies on a machine without a scheduler, or a driver for a cluster
+
+A batch scheduler already queues work, detaches it and enforces its resources, so on a cluster Slurm does for the jobs
+what a launch does for a plain machine. The two meet at the driver: launch it onto the cluster's login node, and give
+its suites a :py:class:`~armi.cases.runners.SlurmRunner`, so the driver is detached and frozen and its jobs go through
+the queue. (Where a cluster frowns on long processes on its login nodes, submit the driver as a batch job of its own
+instead.)
+
+.. graphviz::
+   :caption: Runners send jobs; a launch sends the driver that sends them.
+   :align: center
+
+   digraph routes {
+     rankdir=LR; nodesep=0.3; ranksep=0.6; compound=true;
+     node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=10, fillcolor="#f2f2f2", color="#888888"];
+     edge [fontname="Helvetica", fontsize=9, color="#555555"];
+     subgraph cluster_here {
+       label="this machine"; fontname="Helvetica"; color="#bbbbbb"; style=rounded;
+       you [label="a session\n(script, input editor)", fillcolor="#e3eefc"];
+       local [label="LocalRunner\njobs"];
+     }
+     subgraph cluster_ssh {
+       label="a machine over ssh"; fontname="Helvetica"; color="#bbbbbb"; style=rounded;
+       sshjobs [label="SshRunner\njobs"];
+     }
+     subgraph cluster_hpc {
+       label="a cluster"; fontname="Helvetica"; color="#bbbbbb"; style=rounded;
+       slurmjobs [label="SlurmRunner\njobs (compute nodes)"];
+     }
+     subgraph cluster_host {
+       label="a launch host"; fontname="Helvetica"; color="#bbbbbb"; style=rounded;
+       driver [label="the driver\n(detached, frozen)", fillcolor="#dff3e3"];
+       hostjobs [label="LocalRunner jobs\nunder the memory guard"];
+       driver -> hostjobs;
+     }
+     you -> local [label="waits"];
+     you -> sshjobs [label="waits"];
+     you -> slurmjobs [label="waits"];
+     you -> driver [label="armi launch,\nthen leaves", style=bold];
+     driver -> slurmjobs [label="on a login node", style=dashed];
+   }
+
+The rest of this page is about launches. Three pieces do it: **hosts** say where runs go, **frozen code** fixes what
+they run, and **launches** start them and keep track of them.
 
 .. graphviz::
    :caption: What one ``armi launch`` does.
