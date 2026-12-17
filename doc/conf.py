@@ -246,6 +246,7 @@ extensions = [
     "sphinx.ext.autosummary",
     "sphinx.ext.doctest",
     "sphinx.ext.extlinks",
+    "sphinx.ext.graphviz",
     "sphinx.ext.inheritance_diagram",
     "sphinx.ext.mathjax",
     "sphinx.ext.napoleon",  # Support for NumPy and Google style docstrings
@@ -361,6 +362,8 @@ modindex_common_prefix = ["armi."]
 # -- Options for HTML output ---------------------------------------------------
 
 # The theme to use for HTML and HTML Help pages.
+graphviz_output_format = "svg"
+
 html_theme = "sphinx_book_theme"
 html_title = "ARMI (independent fork)"
 
