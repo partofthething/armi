@@ -1,0 +1,116 @@
+"""
+The machines runs go to, described once.
+
+Every script that started runs on another machine used to begin with the same lines: how to reach it, what
+environment to set up there, how many cores and how much memory it has. A :py:class:`Host` holds those, and a hosts
+file names them (:py:func:`loadHosts`), so a run is sent to a machine by name::
+
+    big-vm:
+      address: me@compute.example.org
+      sshOptions: [-F, ~/.ssh/big-vm]
+      connect: refresh-my-ssh-certificate compute # run before connecting, at most every connectEvery seconds
+      root: /home/me/armi-runs                       # launches and frozen code go under it
+      python: python3                                # the interpreter there
+      setup: source ~/env.sh                         # bash run before every command there
+      env: {OMP_NUM_THREADS: "1"}
+      memoryFloorGB: 20                              # the memory guard's floor for runs there
+    workstation: {}                                  # this machine
+
+The file is ``ARMI_HOSTS``, or ``~/.config/armi/hosts.yaml``. A host without an address is this machine.
+"""
+
+import os
+import shlex
+import sys
+from dataclasses import dataclass, field, fields
+
+from ruamel.yaml import YAML
+
+DEFAULT_HOSTS_FILE = os.path.join("~", ".config", "armi", "hosts.yaml")
+
+
+@dataclass
+class Host:
+    """A machine runs can go to, and how to run things there."""
+
+    name: str = "local"
+    #: ``[user@]host`` as ``ssh`` takes it; None for this machine.
+    address: str | None = None
+    sshOptions: list[str] = field(default_factory=list)
+    #: A local shell command that makes ``ssh`` to the host work (see :py:class:`~armi.cases.runners.SshRunner`).
+    connect: str | None = None
+    connectEvery: float = 1800.0
+    #: The directory on the host that launches and frozen code go under.
+    root: str = os.path.join("~", "armi-runs")
+    #: The interpreter there; this one for this machine, ``python3`` elsewhere, when not given.
+    python: str | None = None
+    #: Bash commands run on the host before every command.
+    setup: str | None = None
+    env: dict[str, str] = field(default_factory=dict)
+    #: The memory guard's floor for runs on the host (:py:class:`~armi.cases.runners.MemoryGuard`); 0 for none.
+    memoryFloorGB: float = 0.0
+    #: Cores runs there may use; all of them when not given.
+    cores: int | None = None
+
+    @property
+    def isLocal(self) -> bool:
+        return not self.address
+
+    @property
+    def interpreter(self) -> str:
+        return self.python or (sys.executable if self.isLocal else "python3")
+
+    def runner(self, **options):
+        """A :py:class:`~armi.cases.runners.SuiteRunner` that runs commands on this host."""
+        from armi.cases import runners
+
+        if self.isLocal:
+            return runners.LocalRunner(env=self.environment(), **options)
+        return runners.SshRunner(
+            self.address,
+            self.root,
+            python=self.interpreter,
+            setup=self.shellSetup(),
+            sshOptions=self.sshOptions,
+            connect=self.connect,
+            connectEvery=self.connectEvery,
+            **options,
+        )
+
+    def environment(self) -> dict[str, str]:
+        """The variables every run on the host gets: its own, and the memory guard's floor."""
+        env = {k: str(v) for k, v in self.env.items()}
+        if self.memoryFloorGB:
+            env["ARMI_MEMORY_FLOOR_GB"] = str(self.memoryFloorGB)
+        env["ARMI_HOST"] = self.name
+        return env
+
+    def shellSetup(self) -> str:
+        """Bash that prepares a command on the host: its setup, then its environment."""
+        steps = [self.setup] if self.setup else []
+        steps += [f"export {k}={shlex.quote(v)}" for k, v in self.environment().items()]
+        return " && ".join(steps)
+
+
+def loadHosts(path: str | None = None) -> dict[str, Host]:
+    """The hosts in a hosts file, by name, plus ``local`` (this machine) unless the file names it."""
+    path = os.path.expanduser(path or os.environ.get("ARMI_HOSTS") or DEFAULT_HOSTS_FILE)
+    hosts = {"local": Host()}
+    if not os.path.exists(path):
+        return hosts
+    with open(path) as f:
+        entries = YAML(typ="safe").load(f) or {}
+    known = {f.name for f in fields(Host)}
+    for name, values in entries.items():
+        unknown = set(values or {}) - known
+        if unknown:
+            raise ValueError(f"Host {name} in {path} has unknown fields: {', '.join(sorted(unknown))}")
+        hosts[name] = Host(name=name, **(values or {}))
+    return hosts
+
+
+def host(name: str, path: str | None = None) -> Host:
+    hosts = loadHosts(path)
+    if name not in hosts:
+        raise KeyError(f"No host {name}; the hosts file names {', '.join(sorted(hosts))}")
+    return hosts[name]

@@ -1,0 +1,115 @@
+"""Launches on this machine: detached, chained, stopped, and on frozen code."""
+
+import os
+import subprocess
+import time
+import unittest
+from unittest import mock
+
+from armi.cases import codeSnapshots, hosts, launches
+from armi.utils.directoryChangers import TemporaryDirectoryChanger
+
+
+def _until(launch, states, seconds=30):
+    deadline = time.time() + seconds
+    while (status := launch.status())["state"] not in states:
+        if time.time() > deadline:
+            raise AssertionError(f"{launch} is still {status}")
+        time.sleep(0.2)
+    return status
+
+
+class TestLocalLaunches(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectoryChanger()
+        self.tmp.__enter__()
+        self.host = hosts.Host(root=os.path.join(self.tmp.destination, "runs"), env={"ARMI_LAUNCH_POLL_SECONDS": "0.2"})
+        # the launcher reads its poll from its own environment, which the host's env does not reach before it starts
+        patcher = mock.patch.dict(os.environ, {"ARMI_LAUNCH_POLL_SECONDS": "0.2"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tearDown(self):
+        self.tmp.__exit__(None, None, None)
+
+    def launch(self, name, command, **options):
+        return launches.launch(self.host, name, ["bash", "-c", command], freezeCode=False, **options)
+
+    def test_aLaunchRunsDetachedAndRecordsItsEnd(self):
+        os.makedirs("inputs")
+        with open(os.path.join("inputs", "x.txt"), "w") as f:
+            f.write("hello\n")
+        launch = self.launch("a", 'cat x.txt; echo "$ARMI_HOST"', inputs="inputs")
+        status = _until(launch, ("done", "failed"))
+        self.assertEqual(status["state"], "done")
+        self.assertIn("hello", launch.log())
+        self.assertIn("local", launch.log())
+
+    def test_aChainRunsInOrderAndStopsAtAFailure(self):
+        first = self.launch("first", "sleep 1; exit 3")
+        second = self.launch("second", "echo ran", after=["first"])
+        self.assertEqual(_until(second, ("skipped", "done"))["state"], "skipped")
+        self.assertEqual(first.status()["exitCode"], 3)
+        self.assertNotIn("ran", second.log())
+
+    def test_aStoppedLaunchStopsItsCommand(self):
+        launch = self.launch("long", "sleep 60")
+        _until(launch, ("running",))
+        launch.stop()
+        self.assertEqual(_until(launch, ("stopped",))["state"], "stopped")
+
+    def test_aRunningLaunchCannotBeStartedAgain(self):
+        launch = self.launch("busy", "sleep 60")
+        _until(launch, ("running",))
+        with self.assertRaisesRegex(RuntimeError, "already running"):
+            self.launch("busy", "true")
+        launch.stop()
+        _until(launch, ("stopped",))
+
+    def test_launchesListsThemAll(self):
+        _until(self.launch("one", "true"), ("done",))
+        self.assertEqual(launches.launches(self.host)["one"]["state"], "done")
+
+
+class TestCodeSnapshots(unittest.TestCase):
+    def test_aRepositoryIsFrozenAtItsCommitWithItsChanges(self):
+        with TemporaryDirectoryChanger() as tmp:
+            repo = os.path.join(tmp.destination, "repo")
+            os.makedirs(os.path.join(repo, "pkg"))
+            git = lambda *a: subprocess.run(["git", "-C", repo, *a], check=True, capture_output=True)
+            git("init", "-q")
+            with open(os.path.join(repo, "pkg", "__init__.py"), "w") as f:
+                f.write("VALUE = 1\n")
+            git("add", ".")
+            git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "one")
+            with open(os.path.join(repo, "pkg", "__init__.py"), "w") as f:
+                f.write("VALUE = 2\n")
+            frozen = codeSnapshots.freeze(os.path.join(tmp.destination, "code"), modules=[], repositories=[repo])
+            self.assertTrue(frozen[0].dirty)
+            copy = os.path.join(tmp.destination, "code", frozen[0].directory, "pkg", "__init__.py")
+            with open(copy) as f:
+                self.assertEqual(f.read(), "VALUE = 2\n")
+
+
+class TestHosts(unittest.TestCase):
+    def test_aHostsFileNamesTheMachines(self):
+        with TemporaryDirectoryChanger():
+            with open("hosts.yaml", "w") as f:
+                f.write(
+                    "big:\n  address: me@big\n  sshOptions: [-F, cfg]\n  memoryFloorGB: 20\n  setup: source env.sh\n"
+                )
+            found = hosts.loadHosts("hosts.yaml")
+        self.assertTrue(found["local"].isLocal)
+        big = found["big"]
+        self.assertEqual(big.interpreter, "python3")
+        self.assertEqual(big.environment()["ARMI_MEMORY_FLOOR_GB"], "20")
+        self.assertTrue(big.shellSetup().startswith("source env.sh && export "))
+        runner = big.runner(maxWorkers=4)
+        self.assertEqual((runner.host, runner.sshOptions, runner.maxWorkers), ("me@big", ["-F", "cfg"], 4))
+
+    def test_anUnknownFieldIsAnError(self):
+        with TemporaryDirectoryChanger():
+            with open("hosts.yaml", "w") as f:
+                f.write("big:\n  adress: me@big\n")
+            with self.assertRaisesRegex(ValueError, "adress"):
+                hosts.loadHosts("hosts.yaml")
