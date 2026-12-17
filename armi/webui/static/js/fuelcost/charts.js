@@ -10,6 +10,7 @@ export const CATEGORY_COLORS = {
   conversion: "#eb6834",
   enrichment: "#1baf7a",
   fabrication: "#eda100",
+  hardware: "#7d5ccf",
   backEnd: "#e87ba4",
 };
 
@@ -18,6 +19,7 @@ export const SHORT_LABELS = {
   conversion: "Conversion",
   enrichment: "Enrichment",
   fabrication: "Fabrication",
+  hardware: "Hardware",
   backEnd: "Spent fuel",
 };
 
