@@ -9,6 +9,7 @@ import time
 import unittest
 from unittest import mock
 
+from armi.cases import runners
 from armi.cases.inputModifiers.inputModifiers import (
     DesignFunctionModifier,
     DesignModifier,
@@ -250,6 +251,49 @@ class TestLocalRunner(unittest.TestCase):
             )
 
 
+class TestMemoryGuard(unittest.TestCase):
+    """The youngest command is stopped when memory runs short, and run again when there is room."""
+
+    def test_theYoungestCommandStartsOverAndBothFinish(self):
+        memory = {"low": False}
+        guard = runners.MemoryGuard(floorGB=10.0, pollSeconds=0.05)
+        realKill = worker.killGroup
+
+        def kill(process):
+            realKill(process)
+            memory["low"] = False
+
+        with (
+            TemporaryDirectoryChanger() as tmp,
+            mock.patch.object(runners, "memoryGuard", guard),
+            mock.patch.object(runners, "availableMemoryGB", lambda: 5.0 if memory["low"] else 100.0),
+            mock.patch.object(worker, "killGroup", kill),
+        ):
+            directories = [os.path.join(tmp.destination, name) for name in ("old", "young")]
+            codes = {}
+
+            def run(directory):
+                os.makedirs(directory)
+                codes[directory] = LocalRunner().runCommand(directory, ["bash", "-c", "echo x >> starts; sleep 1"])
+
+            threads = []
+            for directory in directories:
+                threads.append(threading.Thread(target=run, args=(directory,)))
+                threads[-1].start()
+                time.sleep(0.2)
+            memory["low"] = True
+            for thread in threads:
+                thread.join()
+            starts = [pathlib.Path(d, "starts").read_text().count("x") for d in directories]
+        self.assertEqual(list(codes.values()), [0, 0])
+        self.assertEqual(starts, [1, 2])
+
+    def test_withoutAFloorNothingIsWatched(self):
+        guard = runners.MemoryGuard(floorGB=0.0)
+        self.assertFalse(guard.active)
+        guard.admit(1e9)
+
+
 class TestRunCommands(unittest.TestCase):
     def test_runCommandsLocally(self):
         with TemporaryDirectoryChanger():
@@ -415,12 +459,28 @@ class TestSshRunnerFollowing(unittest.TestCase):
         with (
             mock.patch.object(SshRunner, "_ssh", return_value=0),
             mock.patch.object(SshRunner, "_sshStart", return_value=process),
-            mock.patch.object(SshRunner, "_rsync"),
-            mock.patch("subprocess.run") as copies,
+            mock.patch.object(SshRunner, "_rsync") as rsync,
         ):
             self.assertEqual(runner.runCommand("/local/root/c1", ["solver"]), 0)
-        self.assertEqual(copies.call_count, 2)
-        self.assertEqual(copies.call_args.args[0], ["rsync", "-a", "me@host:/remote/root/c1/", "/local/root/c1/"])
+        following = [c for c in rsync.call_args_list if c.kwargs.get("quiet")]
+        self.assertEqual(len(following), 2)
+        self.assertEqual(following[0].args, ("me@host:/remote/root/c1/", "/local/root/c1/"))
+
+    def test_rsyncConnectsWithTheRunnersSshOptions(self):
+        runner = SshRunner("me@host", "/remote/root", sshOptions=["-F", "/cfg"])
+        with mock.patch("subprocess.run") as run:
+            runner._rsync("a/", "me@host:b/")
+        self.assertEqual(
+            run.call_args.args[0], ["rsync", "-a", "-e", "ssh -o BatchMode=yes -F /cfg", "a/", "me@host:b/"]
+        )
+
+    def test_connectRunsOnceAWhile(self):
+        runner = SshRunner("me@host", "/remote/root", connect="refresh-cert", connectEvery=3600)
+        with mock.patch("subprocess.run") as run:
+            runner._ssh("true")
+            runner._ssh("true")
+        connects = [c for c in run.call_args_list if c.args[0] == "refresh-cert"]
+        self.assertEqual(len(connects), 1)
 
     def test_stopIsAFileOnTheHost(self):
         runner = SshRunner("me@host", "/remote/root")
