@@ -18,6 +18,9 @@ Each launch is the directory ``<host root>/launches/<name>``: the job (``launch.
 everything frozen), its status, its log and, by default, where the command runs. :py:class:`Launch` follows it from
 here: its status, the tail of its log, waiting for it, stopping it. ``armi launch`` and ``armi launches`` do the same
 from the command line.
+
+A host must be POSIX (Linux, macOS): the launcher detaches with ``setsid`` and stops a run by its process group.
+Launching needs ``bash``, ``ssh``, ``rsync`` and ``git`` here, which on Windows means WSL.
 """
 
 import datetime

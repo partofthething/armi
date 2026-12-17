@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 
-from armi.utils.caseWorker import killGroup, readJson
+from armi.utils.caseWorker import availableMemoryGB, killGroup, readJson
 
 JOB_FILE = "launch.json"
 STATUS_FILE = "launch-status.json"
@@ -46,15 +46,8 @@ def writeStatus(directory: str, **status) -> dict:
     return current
 
 
-def availableMemoryGB():
-    try:
-        with open("/proc/meminfo") as f:
-            for line in f:
-                if line.startswith("MemAvailable:"):
-                    return round(int(line.split()[1]) / 1024**2, 1)
-    except OSError:
-        return None
-    return None
+def _rounded(gb):
+    return None if gb is None else round(gb, 1)
 
 
 def waitFor(directory: str, job: dict) -> str | None:
@@ -119,7 +112,7 @@ def run(directory: str) -> int:
                 killGroup(child)
                 stopped, code = True, child.wait()
                 break
-            writeStatus(directory, heartbeat=now(), availableMemoryGB=availableMemoryGB())
+            writeStatus(directory, heartbeat=now(), availableMemoryGB=_rounded(availableMemoryGB()))
     state = "stopped" if stopped else ("done" if code == 0 else "failed")
     writeStatus(directory, state=state, exitCode=code, finished=now(), wallSeconds=round(time.time() - start))
     return 0 if state == "done" else 1
