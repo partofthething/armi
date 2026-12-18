@@ -718,7 +718,9 @@ def _basisPage(page, lc):
     y -= 0.55
     columnWidth = (CONTENT_WIDTH - 0.4) / 2
     cycle = lc.cycles[0]
-    uniform = all(abs(c.length - cycle.length) < 1e-9 for c in lc.cycles)
+    uniform = all(
+        abs(c.length - cycle.length) < 1e-9 and abs(c.capacityFactor - cycle.capacityFactor) < 1e-9 for c in lc.cycles
+    )
     operation = [
         ("Thermal power", f"{lc.thermalPowerMW:,.1f} MWt"),
         ("Net thermal efficiency", f"{lc.thermalEfficiency:.1%}"),
