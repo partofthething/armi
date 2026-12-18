@@ -329,6 +329,59 @@ class TestMemoryGuard(unittest.TestCase):
         stopped[0].measured.wait.assert_called_once()
         stopped[1].measured.wait.assert_not_called()
 
+    def _watchUntilMeasured(self, guard, watched, memory, kill):
+        """Run the guard's loop over ``watched`` until it has dealt with the first of them."""
+        guard._watched.extend(watched)
+        thread = threading.Thread(target=guard._watch, daemon=True)
+        with (
+            mock.patch.object(runners, "availableMemoryGB", side_effect=memory),
+            mock.patch.object(worker, "killGroup", side_effect=kill),
+        ):
+            thread.start()
+            measured = watched[0].measured.wait(2)
+            stillWatching = thread.is_alive()
+            with guard._lock:
+                guard._watched.clear()
+            thread.join(2)
+        self.assertTrue(measured)
+        self.assertTrue(stillWatching)
+
+    def test_aCommandThatCannotBeStoppedEndsAsItself(self):
+        """It is not called stopped, so its own exit code is its result, and the next youngest is stopped instead."""
+        guard = runners.MemoryGuard(floorGB=10.0, pollSeconds=0.01)
+        old, young = (runners._Watched(mock.Mock(pid=pid), started) for pid, started in ((1, 0.0), (2, 1.0)))
+        old.process.poll.return_value = young.process.poll.return_value = None
+
+        def kill(process):
+            if process is young.process:
+                raise PermissionError("not permitted")
+            process.poll.return_value = -15
+
+        self._watchUntilMeasured(guard, [old, young], lambda: 5.0, kill)
+        self.assertTrue(young.measured.is_set())
+        self.assertEqual((young.evicted, young.unstoppable), (False, True))
+        self.assertEqual((old.evicted, old.unstoppable), (True, False))
+
+    def test_aStoppedCommandRerunsThoughTheMeasurementFailed(self):
+        """The guard keeps watching, and the rerun waits for the least headroom rather than for nothing."""
+        guard = runners.MemoryGuard(floorGB=10.0, pollSeconds=0.01)
+        watched = runners._Watched(mock.Mock(pid=1), 0.0)
+        watched.process.poll.return_value = None
+        readings = iter([5.0])
+
+        def memory():
+            try:
+                return next(readings)
+            except StopIteration:
+                raise OSError("no reading") from None
+
+        def kill(process):
+            process.poll.return_value = -15
+
+        self._watchUntilMeasured(guard, [watched], memory, kill)
+        self.assertTrue(watched.evicted)
+        self.assertEqual(watched.freedGB, runners.LEAST_HEADROOM_GB)
+
     def test_withoutAFloorNothingIsWatched(self):
         guard = runners.MemoryGuard(floorGB=0.0)
         self.assertFalse(guard.active)

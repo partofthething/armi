@@ -298,6 +298,10 @@ class SuiteRunner:
 #: The memory left on this machine (:py:func:`armi.utils.caseWorker.availableMemoryGB`).
 availableMemoryGB = worker.availableMemoryGB
 
+#: The least memory, beyond the floor, a stopped command waits for before it runs again: what stopping it freed can
+#: measure as nothing (the other commands took it at once), and at the floor alone it would be stopped again.
+LEAST_HEADROOM_GB = 0.5
+
 
 @dataclass(eq=False)
 class _Watched:
@@ -305,6 +309,8 @@ class _Watched:
     started: float
     evicted: bool = False
     freedGB: float = 0.0
+    #: The guard tried to stop the process and could not, so it no longer tries.
+    unstoppable: bool = False
     #: Set once the guard has measured what stopping the process freed.
     measured: threading.Event = field(default_factory=threading.Event)
 
@@ -379,20 +385,31 @@ class MemoryGuard:
                 if not self._watched:
                     self._thread = None
                     return
-                candidates = [w for w in self._watched if not w.evicted and w.process.poll() is None]
+                candidates = [w for w in self._watched if not (w.evicted or w.unstoppable) and w.process.poll() is None]
             before = availableMemoryGB()
             if before is None or before >= self.floorGB or not candidates:
                 continue
             victim = max(candidates, key=lambda w: w.started)
-            victim.evicted = True
             runLog.warning(
                 f"{before:.1f} GB of memory left, under the {self.floorGB:.1f} GB floor: stopping process "
                 f"{victim.process.pid} to run it again later"
             )
-            worker.killGroup(victim.process)
-            time.sleep(min(self.pollSeconds, 2.0))
-            victim.freedGB = max((availableMemoryGB() or before) - before, 0.5)
-            victim.measured.set()
+            # set before the process dies, since its runner asks as soon as it has
+            victim.evicted = True
+            try:
+                worker.killGroup(victim.process)
+                time.sleep(min(self.pollSeconds, 2.0))
+                victim.freedGB = max((availableMemoryGB() or before) - before, LEAST_HEADROOM_GB)
+            except Exception as ee:
+                if victim.process.poll() is None:
+                    # still running: it ends with its own exit code, and the next youngest is stopped instead
+                    victim.evicted, victim.unstoppable = False, True
+                    runLog.error(f"Could not stop process {victim.process.pid} for memory: {ee}")
+                else:
+                    victim.freedGB = LEAST_HEADROOM_GB
+                    runLog.error(f"Could not tell what stopping process {victim.process.pid} freed: {ee}")
+            finally:
+                victim.measured.set()
 
 
 def _removeAddedSince(directory: str, given: set[str]) -> None:
