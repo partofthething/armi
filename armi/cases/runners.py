@@ -40,6 +40,7 @@ import json
 import math
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -304,6 +305,8 @@ class _Watched:
     started: float
     evicted: bool = False
     freedGB: float = 0.0
+    #: Set once the guard has measured what stopping the process freed.
+    measured: threading.Event = field(default_factory=threading.Event)
 
 
 class MemoryGuard:
@@ -389,6 +392,17 @@ class MemoryGuard:
             worker.killGroup(victim.process)
             time.sleep(min(self.pollSeconds, 2.0))
             victim.freedGB = max((availableMemoryGB() or before) - before, 0.5)
+            victim.measured.set()
+
+
+def _removeAddedSince(directory: str, given: set[str]) -> None:
+    """Remove what was added to ``directory`` since it held only the entries ``given``."""
+    for name in set(os.listdir(directory)) - given:
+        path = os.path.join(directory, name)
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path)
+        else:
+            os.remove(path)
 
 
 #: The guard every :py:class:`LocalRunner` command runs under.
@@ -423,13 +437,24 @@ class LocalRunner(SuiteRunner):
             self.env.setdefault("OMP_NUM_THREADS", str(threadsPerJob))
 
     def runCommand(self, directory, argv, timeout=None, stdin=None, stdout=None) -> int:
+        """
+        Run ``argv`` in ``directory`` under the :py:data:`memoryGuard`.
+
+        A command the guard stops runs again from the start, in its directory as it was first given: whatever the
+        stopped run added is removed first, since a code can trip over its own half-written files (DRAGON cannot
+        create the compiled deck a killed run left behind).
+        """
+        given = set(os.listdir(directory))
         needGB = 0.0
         for _attempt in range(memoryGuard.maxEvictions + 1):
             memoryGuard.admit(needGB, label=f"{argv[0]} in {directory}")
             code, watched = self._runOnce(directory, argv, timeout, stdin, stdout)
             if not watched.evicted:
                 return code
+            # the process is gone before the guard has measured what that freed
+            watched.measured.wait(timeout=60.0)
             needGB = watched.freedGB
+            _removeAddedSince(directory, given)
             runLog.warning(f"{argv[0]} in {directory} was stopped for memory; it runs again with {needGB:.1f} GB free")
         return OUT_OF_MEMORY
 
