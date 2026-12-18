@@ -255,38 +255,49 @@ class TestMemoryGuard(unittest.TestCase):
     """The youngest command is stopped when memory runs short, and run again when there is room."""
 
     def test_theYoungestCommandStartsOverAndBothFinish(self):
-        memory = {"low": False}
+        """The stopped command starts over in a clean directory, once what stopping it freed is back."""
+        memory = {"gb": 100.0}
         guard = runners.MemoryGuard(floorGB=10.0, pollSeconds=0.05)
-        realKill = worker.killGroup
+        realKill, realAdmit = worker.killGroup, guard.admit
+        admitted = []
 
         def kill(process):
             realKill(process)
-            memory["low"] = False
+            memory["gb"] = 12.0  # stopping it freed 7 GB; the restart waits for 17
+            threading.Timer(0.5, memory.update, kwargs={"gb": 100.0}).start()
+
+        def admit(needGB=0.0, label=""):
+            admitted.append(needGB)
+            realAdmit(needGB, label)
 
         with (
             TemporaryDirectoryChanger() as tmp,
             mock.patch.object(runners, "memoryGuard", guard),
-            mock.patch.object(runners, "availableMemoryGB", lambda: 5.0 if memory["low"] else 100.0),
+            mock.patch.object(runners, "availableMemoryGB", lambda: memory["gb"]),
             mock.patch.object(worker, "killGroup", kill),
+            mock.patch.object(guard, "admit", admit),
         ):
             directories = [os.path.join(tmp.destination, name) for name in ("old", "young")]
             codes = {}
 
             def run(directory):
                 os.makedirs(directory)
-                codes[directory] = LocalRunner().runCommand(directory, ["bash", "-c", "echo x >> starts; sleep 1"])
+                # A file a run leaves behind stops the next run in the same directory, as DRAGON's compiled deck does.
+                command = f"test ! -e leftover && touch leftover && echo x >> {directory}.starts && sleep 1"
+                codes[directory] = LocalRunner().runCommand(directory, ["bash", "-c", command])
 
             threads = []
             for directory in directories:
                 threads.append(threading.Thread(target=run, args=(directory,)))
                 threads[-1].start()
                 time.sleep(0.2)
-            memory["low"] = True
+            memory["gb"] = 5.0
             for thread in threads:
                 thread.join()
-            starts = [pathlib.Path(d, "starts").read_text().count("x") for d in directories]
+            starts = [pathlib.Path(f"{d}.starts").read_text().count("x") for d in directories]
         self.assertEqual(list(codes.values()), [0, 0])
         self.assertEqual(starts, [1, 2])
+        self.assertEqual(sorted(admitted), [0.0, 0.0, 7.0])
 
     def test_withoutAFloorNothingIsWatched(self):
         guard = runners.MemoryGuard(floorGB=0.0)
