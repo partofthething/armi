@@ -912,7 +912,7 @@ class FuelHandler:
         except Exception as ee:
             raise InputError(
                 f"Invalid location label {loc!r} in cycle {cycle} in shuffle YAML. "
-                "Location labels must be non-empty and contain integers."
+                "Location labels must contain two or three integer indices."
             ) from ee
 
     def dischargeSwap(self, incoming, outgoing, toSfp=False):

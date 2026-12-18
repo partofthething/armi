@@ -102,5 +102,7 @@ def locatorLabelToIndices(label: str) -> tuple[int, int, int | None]:
     """
     intVals = tuple(int(idx) for idx in re.split(r"(?<=\d)-", label))
     if len(intVals) == 2:
-        intVals = (intVals[0], intVals[1], None)
-    return intVals
+        return intVals[0], intVals[1], None
+    if len(intVals) == 3:
+        return intVals[0], intVals[1], intVals[2]
+    raise ValueError(f"Location label {label!r} must contain two or three integer indices")

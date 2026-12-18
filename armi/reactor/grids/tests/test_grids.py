@@ -472,6 +472,11 @@ class TestHexGrid(unittest.TestCase):
             self.assertEqual(grids.locatorLabelToIndices(label), (*indices, None))
         self.assertEqual(grids.locatorLabelToIndices("-01--03-002"), (-1, -3, 2))
 
+    def test_labelMustHaveTwoOrThreeIndices(self):
+        for label in ("-01", "001", "001-002-003-004"):
+            with self.assertRaises(ValueError):
+                grids.locatorLabelToIndices(label)
+
     def test_overlapsWhichSymmetryLine(self):
         grid = grids.HexGrid.fromPitch(1.0)
         self.assertEqual(
