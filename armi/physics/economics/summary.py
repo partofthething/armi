@@ -99,8 +99,10 @@ def cycleLengthText(lc) -> str:
     """The cycle length as a phrase, e.g. "18.0 months (548 days, 493 full-power days) x 20 cycles"."""
     months, days, fullPowerDays = cycleLength(lc)
     lengths = [c.length * MONTHS_PER_YEAR for c in lc.cycles]
+    fullPowerLengths = [c.length * c.capacityFactor * levelized.DAYS_PER_YEAR for c in lc.cycles]
+    uniform = max(lengths) - min(lengths) < 1e-6 and max(fullPowerLengths) - min(fullPowerLengths) < 1e-6
     spread = "" if max(lengths) - min(lengths) < 1e-6 else f", from {min(lengths):.1f} to {max(lengths):.1f} months"
-    each = "" if len(lc.cycles) == 1 else " average" if spread else " each"
+    each = "" if len(lc.cycles) == 1 or uniform else " average"
     return (
         f"{months:.1f} months ({days:,.0f} days, {fullPowerDays:,.0f} full-power days{each}{spread}) "
         f"x {len(lc.cycles)} cycle{'s' if len(lc.cycles) != 1 else ''}"

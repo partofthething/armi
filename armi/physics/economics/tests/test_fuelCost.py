@@ -304,6 +304,15 @@ class TestSummary(unittest.TestCase):
         self.assertEqual(times[-1], 0.3)
         self.assertAlmostEqual(paid["hardware"][-1], 3e-6)
 
+    def test_cycleLengthTextAveragesDifferentFullPowerDays(self):
+        cycles = [
+            SimpleNamespace(length=1.0, capacityFactor=1.0),
+            SimpleNamespace(length=1.0, capacityFactor=0.5),
+        ]
+        text = summary.cycleLengthText(SimpleNamespace(cycles=cycles))
+        self.assertIn(" average", text)
+        self.assertNotIn(" each", text)
+
 
 class TestClassifyFuelForm(unittest.TestCase):
     @staticmethod
