@@ -562,7 +562,7 @@ class FuelCycleCost:
     @property
     def fuelCost(self) -> FuelCost:
         """The initial core."""
-        return costFuel(self.charges[0].groups, self.unitCosts)
+        return self.costs[0]
 
     @property
     def reloads(self) -> list[FuelCharge]:

@@ -4,6 +4,7 @@ import dataclasses
 import os
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 from armi.physics.economics import economicsInterface, enrichment, fuelCost, report, settings as econSettings, summary
 from armi.testing import loadTestReactor
@@ -64,6 +65,15 @@ class TestFuelCost(unittest.TestCase):
         # ore is paid its lead time before the initial core is loaded
         oreYear = lc.cashFlows("ore")[0][0]
         self.assertAlmostEqual(oreYear, -self.cs[econSettings.CONF_ECON_LEAD_ORE])
+
+    def test_initialFuelCostUsesCachedCharges(self):
+        """Reading the initial core reuses the cached cost of every charge."""
+        lc = economicsInterface.costCore(self.r.core, self.cs)
+        with mock.patch.object(fuelCost, "costFuel", wraps=fuelCost.costFuel) as costFuel:
+            first = lc.fuelCost
+            second = lc.fuelCost
+        self.assertIs(first, second)
+        self.assertEqual(costFuel.call_count, len(lc.charges))
 
     def test_leadTimesCostMoney(self):
         """Paying for fuel earlier raises its levelized cost, and does not change what is paid."""
