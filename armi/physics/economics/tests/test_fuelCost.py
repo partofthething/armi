@@ -279,6 +279,21 @@ class TestFuelCost(unittest.TestCase):
         self.assertIsNone(economicsInterface.describeInterfaces(cs))
 
 
+class TestSummary(unittest.TestCase):
+    def test_cumulativeSpendIncludesFinalCashFlow(self):
+        """The last sample is exactly plant end, so a payment there is not lost to rounding."""
+        flows = [(-2.0, 1.0), (0.3, 2.0)]
+        lc = SimpleNamespace(
+            purchases=flows,
+            years=0.3,
+            categories=("hardware",),
+            cashFlows=lambda category: flows,
+        )
+        times, paid = summary.cumulativeSpend(lc, points=300)
+        self.assertEqual(times[-1], 0.3)
+        self.assertAlmostEqual(paid["hardware"][-1], 3e-6)
+
+
 class TestClassifyFuelForm(unittest.TestCase):
     @staticmethod
     def _component(masses, blockMasses=None):

@@ -194,6 +194,7 @@ def cumulativeSpend(lc, points: int = 600):
     t0 = min(year for year, _ in flows)
     t1 = lc.years
     times = [t0 + (t1 - t0) * k / (points - 1) for k in range(points)]
+    times[-1] = t1
     paid = {}
     for cat in lc.categories:
         if cat == "backEnd":
