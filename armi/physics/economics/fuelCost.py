@@ -356,6 +356,8 @@ def itemInventory(core, items: Iterable[CostItem], assemblies: Iterable | None =
         Only these assemblies (e.g. a reload batch) instead of the whole core.
     """
     counted = [i for i in items if i.counted]
+    if not counted:
+        return {}
     quantities = dict.fromkeys((i.name for i in counted), 0.0)
     for assembly in core if assemblies is None else assemblies:
         for item in counted:
