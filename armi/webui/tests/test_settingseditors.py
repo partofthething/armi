@@ -3,8 +3,8 @@
 import contextlib
 import unittest
 
-from armi import getPluginManagerOrFail
-from armi.settings import caseSettings
+from armi import getPluginManagerOrFail, plugins
+from armi.settings import caseSettings, setting
 from armi.webui import settingsdoc, settingseditors
 
 
@@ -31,6 +31,13 @@ class Broken:
     @staticmethod
     def defineSettingEditors(cs):
         raise RuntimeError("no")
+
+
+class AddsKernelOption(plugins.ArmiPlugin):
+    @staticmethod
+    @plugins.HOOKIMPL
+    def defineSettings():
+        return [setting.Option("CODE", "neutronicsKernel")]
 
 
 @contextlib.contextmanager
@@ -199,6 +206,12 @@ class TestDescribedSettings(unittest.TestCase):
         self.assertEqual(entry["editor"]["widget"], "choice")
         self.assertEqual(entry["group"], "Testing")
         self.assertIn("Testing", described["groups"])
+
+    def test_enforcedDefaultIsAvailableInOptions(self):
+        with registered(AddsKernelOption):
+            described = settingsdoc.describe(caseSettings.Settings())
+        entry = next(each for each in described["settings"] if each["name"] == "neutronicsKernel")
+        self.assertIn(entry["default"], entry["options"])
 
     def test_anUndescribedSettingSaysSo(self):
         described = settingsdoc.describe(caseSettings.Settings())
