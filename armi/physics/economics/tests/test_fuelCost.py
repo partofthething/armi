@@ -294,6 +294,31 @@ class TestFuelCost(unittest.TestCase):
             with self.subTest(capacityFactor=bad), self.assertRaises(ValueError):
                 lc.withCapacityFactor(bad)
 
+    def test_decayOnlyCyclesSurviveRetiming(self):
+        lc = economicsInterface.costCore(self.r.core, self.cs)
+        cycles = [
+            dataclasses.replace(cycle, capacityFactor=0.0 if i == 0 else cycle.capacityFactor)
+            for i, cycle in enumerate(lc.cycles)
+        ]
+        lc = dataclasses.replace(lc, cycles=cycles)
+
+        changed = lc.withCapacityFactor(0.5)
+        self.assertEqual(changed.cycles[0].capacityFactor, 0.0)
+        self.assertEqual(changed.cycles[0].length, lc.cycles[0].length)
+        self.assertEqual(changed.cycles[1].capacityFactor, 0.5)
+
+        retimed = lc.withFullPowerDays([0.0] + [100.0] * (len(lc.cycles) - 1))
+        self.assertEqual(retimed.cycles[0].capacityFactor, 0.0)
+        self.assertEqual(retimed.cycles[0].length, lc.cycles[0].length)
+        with self.assertRaises(ValueError):
+            lc.withFullPowerDays([100.0] * len(lc.cycles))
+
+        decayOnly = dataclasses.replace(
+            lc, cycles=[dataclasses.replace(cycle, capacityFactor=0.0) for cycle in lc.cycles]
+        )
+        unchanged = decayOnly.withFullPowerDays(0.0)
+        self.assertEqual([cycle.length for cycle in unchanged.cycles], [cycle.length for cycle in decayOnly.cycles])
+
     def test_setFullPowerDays(self):
         interface = economicsInterface.EconomicsInterface(self.r, self.cs)
         interface.interactInit()
