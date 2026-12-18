@@ -45,6 +45,20 @@ class TestLocalLaunches(unittest.TestCase):
         self.assertIn("hello", launch.log())
         self.assertIn("local", launch.log())
 
+    def test_detachUsesPythonSessionCreation(self):
+        commands = []
+        realRun = launches._Shell.run
+
+        def record(shell, command, capture=False, check=True):
+            commands.append(command)
+            return realRun(shell, command, capture=capture, check=check)
+
+        with mock.patch.object(launches._Shell, "run", record):
+            launch = self.launch("detached", "true")
+        _until(launch, ("done",))
+        self.assertTrue(any("os.setsid()" in command for command in commands))
+        self.assertFalse(any("(setsid " in command for command in commands))
+
     def test_inputsInAWorkingTreeLeaveIgnoredOutputsBehind(self):
         os.makedirs(os.path.join("inputs", "outputs"))
         subprocess.run(["git", "init", "-q", "inputs"], check=True)

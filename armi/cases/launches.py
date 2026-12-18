@@ -19,8 +19,8 @@ everything frozen), its status, its log and, by default, where the command runs.
 here: its status, the tail of its log, waiting for it, stopping it. ``armi launch`` and ``armi launches`` do the same
 from the command line.
 
-A host must be POSIX (Linux, macOS): the launcher detaches with ``setsid`` and stops a run by its process group.
-Launching needs ``bash``, ``ssh``, ``rsync`` and ``git`` here, which on Windows means WSL.
+A host must be POSIX (Linux, macOS): the launcher detaches with Python's ``os.setsid()`` and stops a run by its
+process group. Launching needs ``bash``, ``nohup``, ``ssh``, ``rsync`` and ``git`` here, which on Windows means WSL.
 """
 
 import datetime
@@ -210,7 +210,10 @@ def launch(
     if pythonPath:
         steps.append("export PYTHONPATH=" + shlex.quote(os.pathsep.join(pythonPath)) + '"${PYTHONPATH:+:$PYTHONPATH}"')
     python = shlex.quote(host.interpreter)
-    steps.append(f"(setsid nohup {python} -m armi.utils.launcher . > launcher.out 2>&1 < /dev/null &)")
+    steps.append(
+        f"(nohup {python} -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "
+        f"{python} -m armi.utils.launcher . > launcher.out 2>&1 < /dev/null &)"
+    )
     shell.run(" && ".join(steps))
     runLog.important(
         f"Launched {name} on {host.name}: {shlex.join(argv)}" + (f", after {', '.join(after)}" if after else "")
