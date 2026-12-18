@@ -1451,12 +1451,13 @@ class Core(composites.Composite):
             <armi.reactor.grids.hexagonal.HexGrid>`, the first number indicates the hexagonal ring
             and the second number indicates the position within that ring. For a
             :py:class:`CartesianGrid <armi.reactor.grids.cartesian.CartesianGrid>`, the first number
-            represents the x index and the second number represents the y index. If there is no
-            assembly in the grid at the requested location, this method returns None.
+            represents the x index and the second number represents the y index. Assembly labels are two-dimensional;
+            an axial component, if present, is ignored. If there is no assembly in the grid at the requested location,
+            this method returns None.
         """
-        i, j, k = grids.locatorLabelToIndices(locationString)
+        i, j, _ = grids.locatorLabelToIndices(locationString)
         if isinstance(self.spatialGrid, grids.CartesianGrid):
-            loc = self.spatialGrid[i, j, k or 0]
+            loc = self.spatialGrid[i, j, 0]
         else:
             loc = self.spatialGrid.getLocatorFromRingAndPos(i, j)
         assem = self.childrenByLocator.get(loc)

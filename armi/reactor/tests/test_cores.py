@@ -198,3 +198,4 @@ class TestCartesianCore(unittest.TestCase):
         assembly = object()
         core = SimpleNamespace(spatialGrid=grid, childrenByLocator={locator: assembly})
         self.assertIs(reactors.Core.getAssemblyWithStringLocation(core, "-01--03"), assembly)
+        self.assertIs(reactors.Core.getAssemblyWithStringLocation(core, "-01--03-005"), assembly)
