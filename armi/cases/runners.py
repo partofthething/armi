@@ -442,15 +442,18 @@ class LocalRunner(SuiteRunner):
 
         A command the guard stops runs again from the start, in its directory as it was first given: whatever the
         stopped run added is removed first, since a code can trip over its own half-written files (DRAGON cannot
-        create the compiled deck a killed run left behind).
+        create the compiled deck a killed run left behind). The last run the guard stops is not followed by another, so
+        what it wrote (its log, most of all) is left to show how far it got.
         """
         given = set(os.listdir(directory))
         needGB = 0.0
-        for _attempt in range(memoryGuard.maxEvictions + 1):
+        for attempt in range(memoryGuard.maxEvictions + 1):
             memoryGuard.admit(needGB, label=f"{argv[0]} in {directory}")
             code, watched = self._runOnce(directory, argv, timeout, stdin, stdout)
             if not watched.evicted:
                 return code
+            if attempt == memoryGuard.maxEvictions:
+                break
             # the process is gone before the guard has measured what that freed
             watched.measured.wait(timeout=60.0)
             needGB = watched.freedGB
