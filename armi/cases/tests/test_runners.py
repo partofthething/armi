@@ -299,6 +299,36 @@ class TestMemoryGuard(unittest.TestCase):
         self.assertEqual(starts, [1, 2])
         self.assertEqual(sorted(admitted), [0.0, 0.0, 7.0])
 
+    def test_theLastStoppedRunKeepsWhatItWrote(self):
+        """No run follows the last one the guard stops, so its log stays, and nothing waits on a measurement."""
+        guard = runners.MemoryGuard(floorGB=10.0, maxEvictions=1)
+        stopped = []
+
+        def runOnce(directory, argv, timeout, stdin, stdout):
+            pathlib.Path(directory, stdout).write_text(f"run {len(stopped) + 1}")
+            pathlib.Path(directory, f"partial{len(stopped) + 1}").touch()
+            stopped.append(runners._Watched(mock.Mock(), time.monotonic(), evicted=True))
+            stopped[-1].measured = mock.Mock()
+            return -9, stopped[-1]
+
+        runner = LocalRunner()
+        with (
+            TemporaryDirectoryChanger(),
+            mock.patch.object(runners, "memoryGuard", guard),
+            mock.patch.object(runners, "availableMemoryGB", return_value=100.0),
+            mock.patch.object(runner, "_runOnce", side_effect=runOnce),
+        ):
+            os.makedirs("case")
+            code = runner.runCommand("case", ["true"], stdout="worker.log")
+            left = sorted(os.listdir("case"))
+            log = pathlib.Path("case", "worker.log").read_text()
+
+        self.assertEqual(code, runners.OUT_OF_MEMORY)
+        self.assertEqual(left, ["partial2", "worker.log"])
+        self.assertEqual(log, "run 2")
+        stopped[0].measured.wait.assert_called_once()
+        stopped[1].measured.wait.assert_not_called()
+
     def test_withoutAFloorNothingIsWatched(self):
         guard = runners.MemoryGuard(floorGB=0.0)
         self.assertFalse(guard.active)
