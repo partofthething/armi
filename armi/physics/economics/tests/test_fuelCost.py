@@ -210,6 +210,16 @@ class TestFuelCost(unittest.TestCase):
         fuelMass = sum(c.getMass() for b in self.r.core.iterBlocks() for c in b if c.name == "fuel")
         self.assertAlmostEqual(kg, fuelMass * self.r.core.powerMultiplier / 1000.0)
 
+    def test_itemInventorySkipsCoreWithoutCountedItems(self):
+        """Plant-wide items need no assembly traversal."""
+
+        class Core:
+            def __iter__(self):
+                raise AssertionError("the core should not be traversed")
+
+        item = fuelCost.CostItem("control", 1.0, "each")
+        self.assertEqual(fuelCost.itemInventory(Core(), [item]), {})
+
     def test_pinItemsInEveryCharge(self):
         """Hardware counted in the fuel is bought again with every reload."""
         cs = self._withItems(rods={"price": 100.0, "per": "pin", "component": "fuel"})
