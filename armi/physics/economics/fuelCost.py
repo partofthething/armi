@@ -529,6 +529,9 @@ class FuelCycleCost:
 
     def withCapacityFactor(self, capacityFactor: float) -> "FuelCycleCost":
         """The same fuel at another capacity factor: each cycle makes the same energy over a different calendar time."""
+        if not isinstance(capacityFactor, Real) or not math.isfinite(capacityFactor) or capacityFactor <= 0:
+            raise ValueError("Capacity factor must be a finite positive number")
+        capacityFactor = float(capacityFactor)
         return self._withCycles([(c.length * c.capacityFactor / capacityFactor, capacityFactor) for c in self.cycles])
 
     def withFullPowerDays(self, days: float | Iterable[float]) -> "FuelCycleCost":
@@ -538,11 +541,24 @@ class FuelCycleCost:
         ``days`` is one length for every cycle or one per cycle: the cycle length a run found the core to reach, say,
         in place of the length the settings ran it for.
         """
-        days = [days] * len(self.cycles) if isinstance(days, int | float) else list(days)
-        if len(days) != len(self.cycles):
-            raise ValueError(f"{len(days)} cycle lengths given for {len(self.cycles)} cycles")
+        if isinstance(days, Iterable):
+            dayValues = list(days)
+        else:
+            dayValues = [days] * len(self.cycles)
+        if len(dayValues) != len(self.cycles):
+            raise ValueError(f"{len(dayValues)} cycle lengths given for {len(self.cycles)} cycles")
+        if any(not isinstance(d, Real) or not math.isfinite(d) or d <= 0 for d in dayValues):
+            raise ValueError("Full-power days must be finite positive numbers")
+        if any(
+            not isinstance(c.capacityFactor, Real) or not math.isfinite(c.capacityFactor) or c.capacityFactor <= 0
+            for c in self.cycles
+        ):
+            raise ValueError("Cycle capacity factors must be finite positive numbers")
         return self._withCycles(
-            [(d / levelized.DAYS_PER_YEAR / c.capacityFactor, c.capacityFactor) for d, c in zip(days, self.cycles)]
+            [
+                (float(d) / levelized.DAYS_PER_YEAR / float(c.capacityFactor), float(c.capacityFactor))
+                for d, c in zip(dayValues, self.cycles)
+            ]
         )
 
     def _withCycles(self, lengthsAndCapacityFactors) -> "FuelCycleCost":
@@ -551,6 +567,11 @@ class FuelCycleCost:
         """
         cycles, start = [], 0.0
         for length, capacityFactor in lengthsAndCapacityFactors:
+            if not isinstance(length, Real) or not math.isfinite(length) or length <= 0:
+                raise ValueError("Cycle lengths must be finite positive numbers")
+            if not isinstance(capacityFactor, Real) or not math.isfinite(capacityFactor) or capacityFactor <= 0:
+                raise ValueError("Cycle capacity factors must be finite positive numbers")
+            length, capacityFactor = float(length), float(capacityFactor)
             cycles.append(levelized.Cycle(start, length, capacityFactor))
             start += length
         charges = [replace(ch, time=cycles[ch.cycle].start) for ch in self.charges]

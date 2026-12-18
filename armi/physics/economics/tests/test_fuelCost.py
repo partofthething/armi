@@ -285,6 +285,15 @@ class TestFuelCost(unittest.TestCase):
         with self.assertRaises(ValueError):
             lc.withFullPowerDays([100.0, 200.0])
 
+    def test_invalidCycleTiming(self):
+        lc = economicsInterface.costCore(self.r.core, self.cs)
+        for bad in (0.0, -1.0, float("nan"), float("inf")):
+            with self.subTest(days=bad), self.assertRaises(ValueError):
+                lc.withFullPowerDays(bad)
+        for bad in (0.0, -0.5, float("nan"), float("inf")):
+            with self.subTest(capacityFactor=bad), self.assertRaises(ValueError):
+                lc.withCapacityFactor(bad)
+
     def test_setFullPowerDays(self):
         interface = economicsInterface.EconomicsInterface(self.r, self.cs)
         interface.interactInit()
