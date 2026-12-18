@@ -653,8 +653,13 @@ class FuelCycleCost:
         price = item.count * item.price
         if not item.lifeYears:
             return [(-lead, price)]
-        bought = [k * item.lifeYears for k in range(math.ceil(self.years / item.lifeYears) or 1)]
-        unused = bought[-1] + item.lifeYears - self.years
+        purchases = max(1, math.ceil(self.years / item.lifeYears))
+        if purchases > 1 and math.isclose(
+            (purchases - 1) * item.lifeYears, self.years, rel_tol=1e-12, abs_tol=1e-12
+        ):
+            purchases -= 1
+        bought = [k * item.lifeYears for k in range(purchases)]
+        unused = max(0.0, purchases * item.lifeYears - self.years)
         return [(t - lead, price) for t in bought] + [(self.years, -price * unused / item.lifeYears)]
 
     @property

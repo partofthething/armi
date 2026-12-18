@@ -246,6 +246,17 @@ class TestFuelCost(unittest.TestCase):
         once = self._withItems(control={"price": 1e5, "per": "each", "count": 10})
         self.assertAlmostEqual(economicsInterface.costCore(self.r.core, once).spendByCategory()["hardware"], 1e6)
 
+    def test_plantItemAtExactEndDoesNotBuyAgain(self):
+        """Rounding at a whole number of replacement lives does not buy an extra item at end-of-life."""
+        item = fuelCost.CostItem("control", 100.0, "each", count=1, lifeYears=0.1)
+        lc = SimpleNamespace(
+            years=0.30000000000000004,
+            unitCosts=SimpleNamespace(leadTime=lambda category: 0.25),
+        )
+        flows = fuelCost.FuelCycleCost.itemCashFlows(lc, item)
+        self.assertEqual([round(t, 12) for t, amount in flows if amount > 0], [-0.25, -0.15, -0.05])
+        self.assertAlmostEqual(flows[-1][1], 0.0)
+
     def test_badItems(self):
         with self.assertRaises(ValueError):
             fuelCost.CostItem("x", 1.0, "rod", "fuel")
