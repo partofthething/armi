@@ -1454,8 +1454,11 @@ class Core(composites.Composite):
             represents the x index and the second number represents the y index. If there is no
             assembly in the grid at the requested location, this method returns None.
         """
-        ring, pos, _ = grids.locatorLabelToIndices(locationString)
-        loc = self.spatialGrid.getLocatorFromRingAndPos(ring, pos)
+        i, j, k = grids.locatorLabelToIndices(locationString)
+        if isinstance(self.spatialGrid, grids.CartesianGrid):
+            loc = self.spatialGrid[i, j, k or 0]
+        else:
+            loc = self.spatialGrid.getLocatorFromRingAndPos(i, j)
         assem = self.childrenByLocator.get(loc)
         return assem
 
