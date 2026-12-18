@@ -21,6 +21,7 @@ import functools
 import math
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
+from numbers import Real
 
 from armi import runLog
 from armi.physics.economics import enrichment, levelized, settings as econSettings
@@ -92,6 +93,12 @@ class CostItem:
             raise ValueError(f"Cost item {self.name} is priced per {self.per}, not one of {ITEM_UNITS}")
         if self.counted and not self.component:
             raise ValueError(f"Cost item {self.name} is priced per {self.per} but names no component to count")
+        for name in ("price", "count", "lifeYears"):
+            value = getattr(self, name)
+            if not isinstance(value, Real) or not math.isfinite(value):
+                raise ValueError(f"Cost item {self.name} field {name} must be a finite number")
+        if self.count < 0 or self.lifeYears < 0:
+            raise ValueError(f"Cost item {self.name} count and lifeYears must not be negative")
 
     @property
     def counted(self) -> bool:
@@ -654,9 +661,7 @@ class FuelCycleCost:
         if not item.lifeYears:
             return [(-lead, price)]
         purchases = max(1, math.ceil(self.years / item.lifeYears))
-        if purchases > 1 and math.isclose(
-            (purchases - 1) * item.lifeYears, self.years, rel_tol=1e-12, abs_tol=1e-12
-        ):
+        if purchases > 1 and math.isclose((purchases - 1) * item.lifeYears, self.years, rel_tol=1e-12, abs_tol=1e-12):
             purchases -= 1
         bought = [k * item.lifeYears for k in range(purchases)]
         unused = max(0.0, purchases * item.lifeYears - self.years)
