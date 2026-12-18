@@ -52,13 +52,14 @@ export function numberInput({ value, onChange, step, placeholder, allowBlank = t
 
 export function selectInput({ value, options, onChange, blank }) {
   const select = h("select.input");
+  const emptyIsOption = options.some((option) => (Array.isArray(option) ? option[0] : option) === "");
   if (blank) select.appendChild(h("option", { value: "" }, blank));
   for (const option of options) {
     const [optionValue, optionLabel] = Array.isArray(option) ? option : [option, option];
     select.appendChild(h("option", { value: optionValue, selected: optionValue === value }, optionLabel));
   }
   select.value = value ?? "";
-  select.addEventListener("change", (event) => onChange(event.target.value || null));
+  select.addEventListener("change", (event) => onChange(emptyIsOption ? event.target.value : event.target.value || null));
   return select;
 }
 
