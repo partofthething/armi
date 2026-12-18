@@ -262,6 +262,14 @@ class TestFuelCost(unittest.TestCase):
             fuelCost.CostItem("x", 1.0, "rod", "fuel")
         with self.assertRaises(ValueError):
             fuelCost.CostItem("x", 1.0, "pin")
+        for kwargs in (
+            {"price": None},
+            {"price": float("nan")},
+            {"price": 1.0, "count": -1},
+            {"price": 1.0, "lifeYears": -1},
+        ):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                fuelCost.CostItem("x", per="each", **kwargs)
 
     def test_fullPowerDays(self):
         """Levelizing over a shorter cycle buys the same fuel for less electricity."""
