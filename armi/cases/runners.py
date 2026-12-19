@@ -306,7 +306,10 @@ LEAST_HEADROOM_GB = 0.5
 @dataclass(eq=False)
 class _Watched:
     process: subprocess.Popen
+    #: When it started, in seconds since the epoch, so guards in different processes can compare.
     started: float
+    #: It runs commands of its own under their own guard (a case worker), so they are stopped first.
+    nested: bool = False
     evicted: bool = False
     freedGB: float = 0.0
     #: The guard tried to stop the process and could not, so it no longer tries.
@@ -315,16 +318,154 @@ class _Watched:
     measured: threading.Event = field(default_factory=threading.Event)
 
 
+@dataclass(frozen=True)
+class _Entry:
+    """A command some guard on this machine watches, as the guards' shared register lists it."""
+
+    started: float
+    nested: bool
+    floorGB: float
+    #: The process whose guard watches it, which is the only one that stops it.
+    guard: int
+    pid: int
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
+class _Register:
+    """
+    The commands every guard on this machine watches, so that they stop one command at a time, the youngest.
+
+    Guards in separate processes (two suites, or a suite and the case workers it runs) all see the same memory. On
+    their own, each stops its youngest command when memory runs short, so one shortage stops a command in every one
+    of them. Here each guard lists what it watches in a shared directory, one file per command, and stops something
+    only when the machine's youngest command is its own, with a lock and a short quiet time after each stop so that
+    the next guard sees what that freed before it decides.
+    """
+
+    def __init__(self, directory: str, owner: int | None = None):
+        self.directory = directory
+        #: The process whose guard lists its commands here.
+        self.owner = owner or os.getpid()
+
+    def _path(self, watched: _Watched) -> str:
+        return os.path.join(self.directory, f"{watched.process.pid}.json")
+
+    def add(self, watched: _Watched, floorGB: float):
+        entry = {"started": watched.started, "nested": watched.nested, "floorGB": floorGB, "guard": self.owner}
+        try:
+            os.makedirs(self.directory, exist_ok=True)
+            tmp = self._path(watched) + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(entry, f)
+            os.replace(tmp, self._path(watched))
+        except OSError as ee:
+            # the other guards just do not see it; this one still watches it
+            runLog.warning(f"Could not list process {watched.process.pid} for the other memory guards: {ee}")
+
+    def remove(self, watched: _Watched):
+        with contextlib.suppress(OSError):
+            os.remove(self._path(watched))
+
+    def others(self) -> list[_Entry]:
+        """What the other guards watch, dropping entries left by processes that have died."""
+        entries = []
+        try:
+            names = os.listdir(self.directory)
+        except OSError:
+            return entries
+        for name in names:
+            if not name.endswith(".json"):
+                continue
+            path = os.path.join(self.directory, name)
+            try:
+                with open(path) as f:
+                    entry = _Entry(pid=int(name[: -len(".json")]), **json.load(f))
+            except (OSError, ValueError, TypeError):
+                continue
+            if not (_alive(entry.guard) and _alive(entry.pid)):
+                with contextlib.suppress(OSError):
+                    os.remove(path)
+            elif entry.guard != self.owner:
+                entries.append(entry)
+        return entries
+
+    @contextlib.contextmanager
+    def turn(self, quietSeconds: float):
+        """
+        A :py:class:`_Turn` whose ``theirs`` is what the other guards watch if this guard may stop a command now, or
+        None if not: while another guard decides, or within ``quietSeconds`` of the last stop. Setting ``stopped``
+        starts the quiet time.
+        """
+        import fcntl
+
+        try:
+            os.makedirs(self.directory, exist_ok=True)
+            lock = open(os.path.join(self.directory, "lock"), "a+")  # noqa: SIM115, closed by the with below
+        except OSError:
+            # without the register, the guard decides alone as if it were the only one
+            yield _Turn([])
+            return
+        with lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                yield _Turn(None)
+                return
+            lock.seek(0)
+            try:
+                quietUntil = float(lock.read() or 0.0)
+            except ValueError:
+                quietUntil = 0.0
+            turn = _Turn(self.others() if time.time() >= quietUntil else None)
+            yield turn
+            if turn.stopped:
+                lock.seek(0)
+                lock.truncate()
+                lock.write(str(time.time() + quietSeconds))
+
+
+@dataclass
+class _Turn:
+    #: What the other guards watch, or None if it is not this guard's turn to stop anything.
+    theirs: list[_Entry] | None
+    stopped: bool = False
+
+
+def sharedRegister() -> _Register | None:
+    """The register every guard of this user on this machine shares; None where file locks are not available."""
+    try:
+        import fcntl  # noqa: F401
+    except ImportError:
+        return None
+    user = os.environ.get("USER") or os.environ.get("USERNAME") or str(os.getuid())
+    return _Register(os.path.join(tempfile.gettempdir(), f"armi-memory-guard-{user}"))
+
+
 class MemoryGuard:
     """
     Keeps the commands this process runs from taking the machine's memory.
 
     Codes whose memory grows as they run (a depletion, say) can together outgrow a machine that held them all at the
     start, and then the kernel's out-of-memory killer picks a victim, often the whole run. The guard watches the
-    memory left (:py:func:`availableMemoryGB`) instead. Below ``floorGB`` it stops the youngest command it watches
-    (the one that loses least by starting over), with everything it started, and the command is run again from the
-    start once the floor plus what stopping it freed is available. New commands wait for the floor before they start.
-    A command stopped ``maxEvictions`` times returns :py:data:`OUT_OF_MEMORY` instead.
+    memory left (:py:func:`availableMemoryGB`) instead. Below ``floorGB`` it stops the youngest command (the one that
+    loses least by starting over), with everything it started, and the command is run again from the start once the
+    floor plus what stopping it freed is available. New commands wait for the floor before they start. A command
+    stopped ``maxEvictions`` times returns :py:data:`OUT_OF_MEMORY` instead.
+
+    With a ``register`` (:py:func:`sharedRegister`), the youngest is the youngest of every guard's commands on the
+    machine, and only one is stopped at a time. A *nested* command, one that runs commands of its own under their own
+    guard (a case worker), is passed over while any other command could be stopped, and is stopped only once memory
+    has stayed short for ``nestedGraceSeconds``: stopping it loses everything it is running, while the guard inside
+    it can stop just one of those.
 
     There is one guard per process (:py:data:`memoryGuard`), shared by every :py:class:`LocalRunner`, since memory
     is a resource of the machine, not of a runner. Its floor is ``ARMI_MEMORY_FLOOR_GB`` unless set; with no floor
@@ -332,12 +473,21 @@ class MemoryGuard:
     ``psutil`` (the ``memprof`` extra); with neither it does nothing.
     """
 
-    def __init__(self, floorGB: float | None = None, pollSeconds: float = 10.0, maxEvictions: int = 3):
+    def __init__(
+        self,
+        floorGB: float | None = None,
+        pollSeconds: float = 10.0,
+        maxEvictions: int = 3,
+        register: _Register | None = None,
+        nestedGraceSeconds: float = 300.0,
+    ):
         if floorGB is None:
             floorGB = float(os.environ.get("ARMI_MEMORY_FLOOR_GB") or 0.0)
         self.floorGB = floorGB
         self.pollSeconds = pollSeconds
         self.maxEvictions = maxEvictions
+        self.register = register
+        self.nestedGraceSeconds = nestedGraceSeconds
         self._watched: list[_Watched] = []
         self._lock = threading.Lock()
         self._thread = None
@@ -361,14 +511,16 @@ class MemoryGuard:
             time.sleep(self.pollSeconds)
 
     @contextlib.contextmanager
-    def watching(self, process: subprocess.Popen):
+    def watching(self, process: subprocess.Popen, nested: bool = False):
         """Watch ``process`` (started with ``start_new_session``) while the block runs; yields its record."""
-        watched = _Watched(process, time.monotonic())
+        watched = _Watched(process, time.time(), nested)
         if not self.active:
             yield watched
             return
         with self._lock:
             self._watched.append(watched)
+            if self.register:
+                self.register.add(watched, self.floorGB)
             if self._thread is None or not self._thread.is_alive():
                 self._thread = threading.Thread(target=self._watch, name="armi-memory-guard", daemon=True)
                 self._thread.start()
@@ -377,39 +529,70 @@ class MemoryGuard:
         finally:
             with self._lock:
                 self._watched.remove(watched)
+                if self.register:
+                    self.register.remove(watched)
+
+    @contextlib.contextmanager
+    def _decide(self):
+        if self.register is None:
+            yield _Turn([])
+        else:
+            with self.register.turn(self.pollSeconds) as turn:
+                yield turn
+
+    def _choose(self, mine: list[_Watched], theirs: list[_Entry], available: float, patient: bool):
+        """The command to stop: the youngest that is not nested or, ``patient``, any; None if it is not ours."""
+        pool = [(w.started, w.nested, w) for w in mine]
+        pool += [(e.started, e.nested, None) for e in theirs if available < e.floorGB]
+        pool = [p for p in pool if not p[1]] or (pool if patient else [])
+        return max(pool, key=lambda p: p[0])[2] if pool else None
 
     def _watch(self):
+        shortSince = None
         while True:
             time.sleep(self.pollSeconds)
             with self._lock:
                 if not self._watched:
                     self._thread = None
                     return
-                candidates = [w for w in self._watched if not (w.evicted or w.unstoppable) and w.process.poll() is None]
+                mine = [w for w in self._watched if not (w.evicted or w.unstoppable) and w.process.poll() is None]
             before = availableMemoryGB()
-            if before is None or before >= self.floorGB or not candidates:
+            if before is None or before >= self.floorGB:
+                shortSince = None
                 continue
-            victim = max(candidates, key=lambda w: w.started)
-            runLog.warning(
-                f"{before:.1f} GB of memory left, under the {self.floorGB:.1f} GB floor: stopping process "
-                f"{victim.process.pid} to run it again later"
-            )
-            # set before the process dies, since its runner asks as soon as it has
-            victim.evicted = True
-            try:
-                worker.killGroup(victim.process)
-                time.sleep(min(self.pollSeconds, 2.0))
-                victim.freedGB = max((availableMemoryGB() or before) - before, LEAST_HEADROOM_GB)
-            except Exception as ee:
-                if victim.process.poll() is None:
-                    # still running: it ends with its own exit code, and the next youngest is stopped instead
-                    victim.evicted, victim.unstoppable = False, True
-                    runLog.error(f"Could not stop process {victim.process.pid} for memory: {ee}")
-                else:
-                    victim.freedGB = LEAST_HEADROOM_GB
-                    runLog.error(f"Could not tell what stopping process {victim.process.pid} freed: {ee}")
-            finally:
-                victim.measured.set()
+            shortSince = shortSince or time.monotonic()
+            patient = time.monotonic() - shortSince >= self.nestedGraceSeconds
+            with self._decide() as turn:
+                if turn.theirs is None:
+                    continue
+                victim = self._choose(mine, turn.theirs, before, patient)
+                if victim is not None:
+                    turn.stopped = True
+                    self._stop(victim, before)
+
+    def _stop(self, victim: _Watched, before: float):
+        runLog.warning(
+            f"{before:.1f} GB of memory left, under the {self.floorGB:.1f} GB floor: stopping process "
+            f"{victim.process.pid} to run it again later"
+        )
+        # set before the process dies, since its runner asks as soon as it has
+        victim.evicted = True
+        try:
+            worker.killGroup(victim.process)
+            time.sleep(min(self.pollSeconds, 2.0))
+            victim.freedGB = max((availableMemoryGB() or before) - before, LEAST_HEADROOM_GB)
+        except Exception as ee:
+            if victim.process.poll() is None:
+                # still running: it ends with its own exit code, and the next youngest is stopped instead
+                victim.evicted, victim.unstoppable = False, True
+                runLog.error(f"Could not stop process {victim.process.pid} for memory: {ee}")
+            else:
+                victim.freedGB = LEAST_HEADROOM_GB
+                runLog.error(f"Could not tell what stopping process {victim.process.pid} freed: {ee}")
+        finally:
+            if self.register:
+                self.register.remove(victim)
+            victim.measured.set()
 
 
 def _removeAddedSince(directory: str, given: set[str]) -> None:
@@ -423,7 +606,7 @@ def _removeAddedSince(directory: str, given: set[str]) -> None:
 
 
 #: The guard every :py:class:`LocalRunner` command runs under.
-memoryGuard = MemoryGuard()
+memoryGuard = MemoryGuard(register=sharedRegister())
 
 
 class LocalRunner(SuiteRunner):
@@ -453,9 +636,16 @@ class LocalRunner(SuiteRunner):
         if threadsPerJob:
             self.env.setdefault("OMP_NUM_THREADS", str(threadsPerJob))
 
-    def runCommand(self, directory, argv, timeout=None, stdin=None, stdout=None) -> int:
+    def execute(self, job: Job):
+        """Run the worker for ``job``; its code runs (a study's lattices, say) are guarded one by one inside it."""
+        self.runCommand(job.directory, [self.python, "-m", "armi.utils.caseWorker", "."], nested=True)
+
+    def runCommand(self, directory, argv, timeout=None, stdin=None, stdout=None, nested=False) -> int:
         """
         Run ``argv`` in ``directory`` under the :py:data:`memoryGuard`.
+
+        ``nested`` says the command runs commands of its own under their own guard, so the guard stops it only when
+        there is nothing smaller to stop (see :py:class:`MemoryGuard`).
 
         A command the guard stops runs again from the start, in its directory as it was first given: whatever the
         stopped run added is removed first, since a code can trip over its own half-written files (DRAGON cannot
@@ -466,7 +656,7 @@ class LocalRunner(SuiteRunner):
         needGB = 0.0
         for attempt in range(memoryGuard.maxEvictions + 1):
             memoryGuard.admit(needGB, label=f"{argv[0]} in {directory}")
-            code, watched = self._runOnce(directory, argv, timeout, stdin, stdout)
+            code, watched = self._runOnce(directory, argv, timeout, stdin, stdout, nested)
             if not watched.evicted:
                 return code
             if attempt == memoryGuard.maxEvictions:
@@ -478,7 +668,7 @@ class LocalRunner(SuiteRunner):
             runLog.warning(f"{argv[0]} in {directory} was stopped for memory; it runs again with {needGB:.1f} GB free")
         return OUT_OF_MEMORY
 
-    def _runOnce(self, directory, argv, timeout, stdin, stdout):
+    def _runOnce(self, directory, argv, timeout, stdin, stdout, nested=False):
         env = {**os.environ, **self.env, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}
         with contextlib.ExitStack() as files:
             inFile = files.enter_context(open(os.path.join(directory, stdin))) if stdin else subprocess.DEVNULL
@@ -492,7 +682,7 @@ class LocalRunner(SuiteRunner):
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
-            with memoryGuard.watching(process) as watched:
+            with memoryGuard.watching(process, nested) as watched:
                 try:
                     return process.wait(timeout=timeout), watched
                 except subprocess.TimeoutExpired:

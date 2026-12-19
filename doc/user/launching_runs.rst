@@ -253,3 +253,15 @@ start, and the kernel's out-of-memory killer then picks a victim, often the whol
 
 The guard runs in every process with a floor, so it covers a study's lattice and core runs as well as the cases of a
 suite. Without a floor it does nothing.
+
+The guards on a machine see the same memory, so they work together through a register they share (a directory under
+the temporary directory, one per user). Each lists what it watches there, and:
+
+- only the youngest command on the whole machine is stopped, by the guard watching it, whichever suite or launch it
+  belongs to;
+- one command is stopped at a time, and the next only after what that freed has been seen;
+- a case of a suite, which runs its code runs under a guard of its own, is passed over while any single code run on
+  the machine could be stopped instead, and is stopped only once memory has stayed short for five minutes. Stopping
+  the case loses every run it has going; stopping one of them loses only that one.
+
+Where file locks are not available (Windows), each guard decides alone.

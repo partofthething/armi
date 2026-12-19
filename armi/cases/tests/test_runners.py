@@ -304,7 +304,7 @@ class TestMemoryGuard(unittest.TestCase):
         guard = runners.MemoryGuard(floorGB=10.0, maxEvictions=1)
         stopped = []
 
-        def runOnce(directory, argv, timeout, stdin, stdout):
+        def runOnce(directory, argv, timeout, stdin, stdout, nested):
             pathlib.Path(directory, stdout).write_text(f"run {len(stopped) + 1}")
             pathlib.Path(directory, f"partial{len(stopped) + 1}").touch()
             stopped.append(runners._Watched(mock.Mock(), time.monotonic(), evicted=True))
@@ -386,6 +386,78 @@ class TestMemoryGuard(unittest.TestCase):
         guard = runners.MemoryGuard(floorGB=0.0)
         self.assertFalse(guard.active)
         guard.admit(1e9)
+
+
+@unittest.skipIf(runners.sharedRegister() is None, "needs file locks")
+class TestSharedRegister(unittest.TestCase):
+    """Guards in different processes stop one command at a time, the machine's youngest, and a case worker last."""
+
+    def setUp(self):
+        self.tmp = TemporaryDirectoryChanger()
+        self.tmp.__enter__()
+        directory = os.path.join(self.tmp.destination, "register")
+        # two live processes that are not this one stand in for the guards of two suites
+        self.ours = runners._Register(directory, owner=os.getpid())
+        self.theirs = runners._Register(directory, owner=os.getppid())
+        self.guard = runners.MemoryGuard(floorGB=10.0, register=self.ours)
+
+    def tearDown(self):
+        self.tmp.__exit__(None, None, None)
+
+    def _theirs(self, started, nested=False, floorGB=10.0):
+        """A command the other guard watches; a live process stands in for it."""
+        watched = runners._Watched(mock.Mock(pid=os.getppid()), started, nested)
+        self.theirs.add(watched, floorGB)
+        return watched
+
+    def _choice(self, mine, patient=False, available=5.0):
+        with self.ours.turn(1.0) as turn:
+            return self.guard._choose(mine, turn.theirs, available, patient)
+
+    def test_theYoungestOnTheMachineIsStopped(self):
+        """An older command of ours is left alone for another guard's younger one, which that guard stops."""
+        old = runners._Watched(mock.Mock(pid=1), 1.0)
+        self._theirs(2.0)
+        self.assertIsNone(self._choice([old]))
+        young = runners._Watched(mock.Mock(pid=2), 3.0)
+        self.assertIs(self._choice([old, young]), young)
+
+    def test_aCaseWorkerIsStoppedLast(self):
+        """A nested command is passed over for any other, and stopped only once memory has stayed short a while."""
+        case = runners._Watched(mock.Mock(pid=1), 3.0, nested=True)
+        deck = self._theirs(1.0)
+        self.assertIsNone(self._choice([case]))
+        self.assertIsNone(self._choice([case], patient=True))
+        self.theirs.remove(deck)
+        self.assertIsNone(self._choice([case]))
+        self.assertIs(self._choice([case], patient=True), case)
+
+    def test_aGuardThatSeesNoShortageIsNotWaitedFor(self):
+        """Another guard's command counts only when memory is under that guard's own floor."""
+        mine = runners._Watched(mock.Mock(pid=1), 1.0)
+        self._theirs(2.0, floorGB=3.0)
+        self.assertIs(self._choice([mine], available=5.0), mine)
+
+    def test_oneStopAtATime(self):
+        """After a stop, no guard stops another until what it freed has been seen."""
+        with self.ours.turn(60.0) as turn:
+            self.assertEqual(turn.theirs, [])
+            turn.stopped = True
+        with self.theirs.turn(60.0) as turn:
+            self.assertIsNone(turn.theirs)
+
+    def test_deadProcessesLeaveTheRegister(self):
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        self.theirs.add(runners._Watched(dead, 1.0), 10.0)
+        self.assertEqual(self.ours.others(), [])
+        self.assertEqual([n for n in os.listdir(self.ours.directory) if n.endswith(".json")], [])
+
+    def test_caseWorkersRunNested(self):
+        runner = LocalRunner()
+        with mock.patch.object(runner, "runCommand") as run:
+            runner.execute(mock.Mock(directory="case"))
+        self.assertTrue(run.call_args.kwargs["nested"])
 
 
 class TestRunCommands(unittest.TestCase):
