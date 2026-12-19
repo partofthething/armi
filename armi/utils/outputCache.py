@@ -94,7 +94,7 @@ _makingGuard = threading.Lock()
 
 
 @functools.cache
-def _digest(path: str, size: int, mtime: float) -> str:
+def _digest(path: str, size: int, mtime_ns: int) -> str:
     """SHA-256 of a file's contents, once per version of the file (its size and mtime) per process."""
     digest = hashlib.sha256()
     with open(path, "rb") as f:
@@ -104,7 +104,7 @@ def _digest(path: str, size: int, mtime: float) -> str:
 
 
 @functools.cache
-def _readEquivalents(path: str, size: int, mtime: float) -> dict[str, str]:
+def _readEquivalents(path: str, size: int, mtime_ns: int) -> dict[str, str]:
     """A cache's record of equivalent executables, once per version of the file per process."""
     with open(path) as f:
         return json.load(f)
@@ -114,7 +114,7 @@ def fileDigest(path: PathLike) -> str:
     """SHA-256 of what ``path`` holds, following symlinks."""
     real = os.path.realpath(path)
     stat = os.stat(real)
-    return _digest(real, stat.st_size, stat.st_mtime)
+    return _digest(real, stat.st_size, stat.st_mtime_ns)
 
 
 def _pattern(name: str) -> re.Pattern:
@@ -214,7 +214,7 @@ class OutputCache:
             stat = os.stat(path)
         except FileNotFoundError:
             return {}
-        return _readEquivalents(path, stat.st_size, stat.st_mtime)
+        return _readEquivalents(path, stat.st_size, stat.st_mtime_ns)
 
     def codeDigest(self, executable: PathLike) -> str:
         """The identity of ``executable`` in keys: its digest, or that of the code it was declared the same as."""
