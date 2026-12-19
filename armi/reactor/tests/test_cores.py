@@ -15,10 +15,12 @@ import itertools
 import random
 import typing
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 from unittest.mock import patch
 
 from armi.nuclearDataIO.xsLibraries import IsotxsLibrary
+from armi.reactor import grids, reactors
 from armi.reactor.assemblies import HexAssembly
 from armi.reactor.blocks import Block
 from armi.reactor.flags import Flags
@@ -187,3 +189,13 @@ class TestHexCore(unittest.TestCase):
         coreChildren = self.core.childrenByLocator.values()
         for a in self.core.getAssemblies():
             self.assertIn(a, coreChildren)
+
+
+class TestCartesianCore(unittest.TestCase):
+    def test_stringLocationUsesCartesianIndices(self):
+        grid = grids.CartesianGrid.fromRectangle(1.0, 1.0, symmetry="full")
+        locator = grid[-1, -3, 0]
+        assembly = object()
+        core = SimpleNamespace(spatialGrid=grid, childrenByLocator={locator: assembly})
+        self.assertIs(reactors.Core.getAssemblyWithStringLocation(core, "-01--03"), assembly)
+        self.assertIs(reactors.Core.getAssemblyWithStringLocation(core, "-01--03-005"), assembly)
