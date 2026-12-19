@@ -75,6 +75,9 @@ def describe(cs: caseSettings.Settings) -> dict:
     entries = []
     for name, each in sorted(cs.items(), key=lambda item: item[0].lower()):
         editor = editors.get(name)
+        options = list(each.options) if each.options else None
+        if options and each.enforcedOptions and each.default not in options:
+            options.append(_jsonable(each.default))
         entries.append(
             {
                 "name": name,
@@ -87,7 +90,7 @@ def describe(cs: caseSettings.Settings) -> dict:
                 "kind": _kindOf(each),
                 "value": each.dump(),
                 "default": _jsonable(each.default),
-                "options": list(each.options) if each.options else None,
+                "options": options,
                 "enforced": bool(each.enforcedOptions),
                 "subLabels": list(each.subLabels) if each.subLabels else None,
                 "isDefault": each.isDefault(),
