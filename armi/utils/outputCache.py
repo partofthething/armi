@@ -36,6 +36,14 @@ running the code again. Nothing has to be named to be shared, and nothing is sha
 * **Safe to share.** An entry is written to a scratch directory and renamed into place with its manifest written last,
   so a reader never sees half an entry and two runs filing the same result do not corrupt each other. A damaged entry
   is removed when it is found, and the next run files a good one.
+* **A new build can stand in for an old one.** A rebuilt code that gives byte-identical outputs (a faster build, a
+  fix that does not touch the results) need not rerun what its predecessor filed. :py:meth:`OutputCache.equate` records
+  in the cache that one executable computes the same as another, and keys then take the other's identity, so its
+  entries are found. Nothing checks the claim: it is for builds whose outputs were compared, and an entry restored on
+  it is only as good as that comparison. From a shell::
+
+      python -m armi.utils.outputCache equate <cache> <new executable> <executable it computes the same as>
+
 * **One run per key at a time, in a process.** Hold :py:meth:`OutputCache.making` while making a run, and an identical
   run started alongside it waits for it and restores its outputs instead of running the code again.
 
@@ -74,6 +82,9 @@ VERSION = 2
 #: Stands in for a run's own name in everything the cache keeps.
 NAME = "{RUN-NAME}"
 
+#: The record, in a cache's root, of executables declared to compute the same as others: ``{digest: digest}``.
+EQUIVALENTS_NAME = "equivalent-executables.json"
+
 #: The environment variable naming a machine's shared cache, for cases that do not set ``outputCacheLocation``.
 ENVIRONMENT_VARIABLE = "ARMI_OUTPUT_CACHE"
 
@@ -90,6 +101,13 @@ def _digest(path: str, size: int, mtime: float) -> str:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+@functools.cache
+def _readEquivalents(path: str, size: int, mtime: float) -> dict[str, str]:
+    """A cache's record of equivalent executables, once per version of the file per process."""
+    with open(path) as f:
+        return json.load(f)
 
 
 def fileDigest(path: PathLike) -> str:
@@ -189,6 +207,43 @@ class OutputCache:
     def __repr__(self):
         return f"<OutputCache {self.root}>"
 
+    def _equivalents(self) -> dict[str, str]:
+        """The executables declared to compute the same as others, by digest; see :py:meth:`equate`."""
+        path = os.path.join(self.root, EQUIVALENTS_NAME)
+        try:
+            stat = os.stat(path)
+        except FileNotFoundError:
+            return {}
+        return _readEquivalents(path, stat.st_size, stat.st_mtime)
+
+    def codeDigest(self, executable: PathLike) -> str:
+        """The identity of ``executable`` in keys: its digest, or that of the code it was declared the same as."""
+        digest = fileDigest(executable)
+        return self._equivalents().get(digest, digest)
+
+    def equate(self, executable: PathLike, sameAs: PathLike) -> str:
+        """
+        Declare that ``executable`` computes the same outputs as ``sameAs``, so it finds the entries ``sameAs`` filed.
+
+        For a rebuild whose outputs were compared and found byte-identical; nothing here checks that. The record is kept
+        in the cache, so every user of the cache shares it. Chains resolve: a build declared the same as one that was
+        itself declared the same as a third takes the third's identity. Entries filed under this build's own identity
+        are no longer found by it. Returns the identity it takes.
+        """
+        identity = self.codeDigest(sameAs)
+        new = fileDigest(executable)
+        if new == identity:
+            return identity
+        # Builds already declared the same as this one follow it to its new identity.
+        equivalents = {e: identity if other == new else other for e, other in self._equivalents().items()}
+        equivalents[new] = identity
+        os.makedirs(self.root, exist_ok=True)
+        with tempfile.NamedTemporaryFile("w", dir=self.root, delete=False, suffix=".tmp") as scratch:
+            json.dump(equivalents, scratch, indent=1, sort_keys=True)
+        os.replace(scratch.name, os.path.join(self.root, EQUIVALENTS_NAME))
+        runLog.info(f"{self}: {executable} now computes the same as {sameAs}")
+        return identity
+
     def key(
         self,
         executable: PathLike,
@@ -225,7 +280,7 @@ class OutputCache:
                 files[normalize(runName, name)] = fileDigest(path)
         parts = {
             "version": VERSION,
-            "executable": fileDigest(executable),
+            "executable": self.codeDigest(executable),
             "inputs": files,
             "outputs": json.loads(normalize(json.dumps(list(outputs)), name)),
             "extra": extra or {},
@@ -361,3 +416,22 @@ def fromSettings(cs) -> OutputCache | None:
     """The cache a case uses: its ``outputCacheLocation``, else ``ARMI_OUTPUT_CACHE``, else none."""
     root = cs["outputCacheLocation"] or os.environ.get(ENVIRONMENT_VARIABLE, "")
     return OutputCache(root) if root else None
+
+
+def main(argv: Sequence[str] | None = None):
+    """``python -m armi.utils.outputCache equate <cache> <executable> <same as>``."""
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="python -m armi.utils.outputCache", description=__doc__.split("\n\n")[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    equate = commands.add_parser("equate", help="declare that a new executable computes the same as an old one")
+    equate.add_argument("cache", help="the cache directory")
+    equate.add_argument("executable", help="the new executable")
+    equate.add_argument("sameAs", help="the executable whose entries it may use")
+    args = parser.parse_args(argv)
+    identity = OutputCache(args.cache).equate(args.executable, args.sameAs)
+    print(f"{args.executable} uses the entries of code {identity[:12]}")
+
+
+if __name__ == "__main__":
+    main()

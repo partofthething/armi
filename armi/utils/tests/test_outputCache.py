@@ -136,6 +136,49 @@ class TestOutputCache(unittest.TestCase):
         third, _ = self.run_("c", "p24")
         self.assertNotIn(third, (first, second))
 
+    def test_aRebuiltCodeIsANewEntry(self):
+        self.run_("a", "p24")
+        self.code = write("rebuilt.exe", "a faster stand-in executable")
+        _, how = self.run_("b", "p24")
+        self.assertEqual(how, "ran")
+
+    def test_aCodeDeclaredTheSameFindsTheOldEntries(self):
+        old = self.code
+        first, _ = self.run_("a", "p24")
+        self.code = write("rebuilt.exe", "a faster stand-in executable")
+        self.cache.equate(self.code, old)
+        second, how = self.run_("b", "p24")
+        self.assertEqual((second, how), (first, "restored"))
+        # Every user of the cache shares the declaration.
+        self.assertEqual(OutputCache("cache").codeDigest(self.code), OutputCache("cache").codeDigest(old))
+
+    def test_equivalentCodesChain(self):
+        first = self.code
+        key, _ = self.run_("a", "p24")
+        self.code = write("second.exe", "a second build")
+        self.cache.equate(self.code, first)
+        self.code = write("third.exe", "a third build")
+        self.cache.equate(self.code, "second.exe")
+        self.assertEqual(self.run_("b", "p24"), (key, "restored"))
+
+    def test_aCodeOthersFollowTakesItsNewIdentity(self):
+        oldest = self.code
+        key, _ = self.run_("a", "p24")
+        write("second.exe", "a second build")
+        write("third.exe", "a third build")
+        self.cache.equate("third.exe", "second.exe")
+        self.cache.equate("second.exe", oldest)
+        self.code = "third.exe"
+        self.assertEqual(self.run_("b", "p24"), (key, "restored"))
+
+    def test_equateFromTheCommandLine(self):
+        old = self.code
+        key, _ = self.run_("a", "p24")
+        self.code = write("rebuilt.exe", "a faster stand-in executable")
+        with mock.patch("builtins.print"):
+            outputCache.main(["equate", "cache", self.code, old])
+        self.assertEqual(self.run_("b", "p24"), (key, "restored"))
+
     def test_aDamagedEntryIsRemoved(self):
         key, _ = self.run_("a", "p24")
         write(os.path.join(self.cache.entry(key), f"{NAME}.out"), "tampered")
