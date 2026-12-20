@@ -231,11 +231,11 @@ class CaseSuite:
 
     def results(self) -> dict[str, dict]:
         """The result each case's last run by a :py:class:`~armi.cases.runners.SuiteRunner` left, by title."""
-        from armi.utils import caseWorker as worker
+        from armi.utils import caseWorker as worker, launcher
 
         found = {}
         for case in self:
-            result = worker.readJson(os.path.join(case.directory, worker.RESULT_FILE))
+            result = launcher.readJson(os.path.join(case.directory, worker.RESULT_FILE))
             if result is not None:
                 found[case.title] = result
         return found

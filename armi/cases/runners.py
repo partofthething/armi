@@ -52,7 +52,7 @@ from typing import TYPE_CHECKING
 
 from armi import runLog
 from armi.cases import tasks
-from armi.utils import caseWorker as worker, progress
+from armi.utils import caseWorker as worker, launcher, progress
 
 # The runners' own return codes sit below every code a command can return: ``subprocess`` gives a command ended by
 # signal N the code -N, so a command killed from outside (SIGKILL, -9) must not read as one of these.
@@ -115,7 +115,7 @@ class Job:
 
     def result(self) -> dict | None:
         """The result in the case directory, if any."""
-        return worker.readJson(os.path.join(self.directory, worker.RESULT_FILE))
+        return launcher.readJson(os.path.join(self.directory, worker.RESULT_FILE))
 
     def isDone(self) -> bool:
         """Whether the directory already holds a successful result for exactly these inputs."""
@@ -307,8 +307,8 @@ class SuiteRunner:
         return [SKIPPED if code is None else code for code in codes]
 
 
-#: The memory left on this machine (:py:func:`armi.utils.caseWorker.availableMemoryGB`).
-availableMemoryGB = worker.availableMemoryGB
+#: The memory left on this machine (:py:func:`armi.utils.launcher.availableMemoryGB`).
+availableMemoryGB = launcher.availableMemoryGB
 
 #: The least memory, beyond the floor, a stopped command waits for before it runs again: what stopping it freed can
 #: measure as nothing (the other commands took it at once), and at the floor alone it would be stopped again.
@@ -590,7 +590,7 @@ class MemoryGuard:
         # set before the process dies, since its runner asks as soon as it has
         victim.evicted = True
         try:
-            worker.killGroup(victim.process)
+            launcher.killGroup(victim.process)
             time.sleep(min(self.pollSeconds, 2.0))
             victim.freedGB = max((availableMemoryGB() or before) - before, LEAST_HEADROOM_GB)
         except Exception as ee:
@@ -698,7 +698,7 @@ class LocalRunner(SuiteRunner):
                 try:
                     return process.wait(timeout=timeout), watched
                 except subprocess.TimeoutExpired:
-                    worker.killGroup(process)
+                    launcher.killGroup(process)
                     return TIMED_OUT, watched
 
 
@@ -782,7 +782,7 @@ class SshRunner(SuiteRunner):
         remote = self.remoteDirectory(directory)
         command = shlex.join(argv)
         if timeout:
-            command = f"timeout -k {worker.GRACE_SECONDS} {timeout} {command}"
+            command = f"timeout -k {launcher.GRACE_SECONDS} {timeout} {command}"
         if stdin:
             command += f" < {shlex.quote(stdin)}"
         command += f" > {shlex.quote(stdout)} 2>&1" if stdout else " > /dev/null 2>&1"
@@ -920,7 +920,7 @@ class SlurmRunner(SuiteRunner):
         directory = os.path.abspath(directory)
         command = shlex.join(argv)
         if timeout:
-            command = f"timeout -k {worker.GRACE_SECONDS} {timeout} {command}"
+            command = f"timeout -k {launcher.GRACE_SECONDS} {timeout} {command}"
         if stdin:
             command += f" < {shlex.quote(stdin)}"
         command += f" > {shlex.quote(stdout)} 2>&1" if stdout else ""
@@ -992,7 +992,7 @@ class SlurmRunner(SuiteRunner):
     def _sbatch(self, script: str, extra: list[str], timeout: float | None) -> int:
         """Submit ``script`` and wait for it (or, for an array, all of it) to end."""
         args = ["sbatch", "--wait", "--parsable", f"--cpus-per-task={self.cpusPerJob}"]
-        walltime = self.walltime or (timeout + 2 * worker.GRACE_SECONDS + 60 if timeout else None)
+        walltime = self.walltime or (timeout + 2 * launcher.GRACE_SECONDS + 60 if timeout else None)
         if walltime:
             args.append(f"--time={math.ceil(walltime / 60)}")
         args += self.sbatchArgs + extra + [script]

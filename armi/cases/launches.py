@@ -9,8 +9,8 @@ as a named launch:
   other repositories named, each at its commit, copied to the host once and imported from there;
 * an ``inputs`` directory, if given, is copied into the launch's own directory, so the launch has its own copy to
   write into and later edits here do not reach it;
-* the launch starts detached on the host (:py:mod:`armi.utils.launcher`) with the host's setup and environment,
-  including its memory guard floor, and keeps a status file there;
+* the launch starts detached on the host (:py:mod:`armi.utils.launcher`, copied beside its job) with the host's setup
+  and environment, including its memory guard floor, and keeps a status file there;
 * it can come ``after`` other launches on the same host, and then starts only once they are done, and not at all if
   one of them failed or was stopped. A chain of stages, or a queue of runs, is a list of launches.
 
@@ -27,6 +27,7 @@ import datetime
 import json
 import os
 import shlex
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -40,6 +41,9 @@ from armi.cases.hosts import Host
 from armi.utils import launcher
 
 #: Where frozen code is kept on this machine before it is copied to a host.
+#: The launcher as it is copied into each launch directory.
+LAUNCHER_FILE = "launcher.py"
+
 CODE_CACHE = os.environ.get("ARMI_CODE_CACHE") or os.path.join("~", ".cache", "armi", "code")
 
 
@@ -206,6 +210,9 @@ def launch(
     with tempfile.TemporaryDirectory() as scratch:
         with open(os.path.join(scratch, launcher.JOB_FILE), "w") as f:
             json.dump(job, f, indent=1)
+        # the launcher goes beside its job and runs from there on the standard library alone, so it starts the same
+        # whatever ARMI (if any) the host has, and loading ARMI there cannot keep a launch from starting
+        shutil.copy(launcher.__file__, os.path.join(scratch, LAUNCHER_FILE))
         shell.copy(scratch, directory)
 
     steps = [f"cd {shlex.quote(directory)}"]
@@ -216,7 +223,7 @@ def launch(
     python = shlex.quote(host.interpreter)
     steps.append(
         f"(nohup {python} -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "
-        f"{python} -m armi.utils.launcher . > launcher.out 2>&1 < /dev/null &)"
+        f"{python} -I {LAUNCHER_FILE} . > launcher.out 2>&1 < /dev/null &)"
     )
     shell.run(" && ".join(steps))
     runLog.important(

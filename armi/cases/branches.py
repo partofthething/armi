@@ -56,7 +56,7 @@ from dataclasses import dataclass
 
 from armi import context, mpiActions, runLog
 from armi.cases import runners, sweeps
-from armi.utils import caseWorker as worker
+from armi.utils import caseWorker as worker, launcher
 
 #: The state a :py:class:`SnapshotExecutor` hands to its jobs: a pickle of ``(reactor, settings)``.
 SNAPSHOT_FILE = "branch-snapshot.pkl"
@@ -437,7 +437,7 @@ def _killGroup(process):
             os.killpg(process.pid, sig)
         except ProcessLookupError:
             break
-        process.join(worker.GRACE_SECONDS if sig == signal.SIGTERM else None)
+        process.join(launcher.GRACE_SECONDS if sig == signal.SIGTERM else None)
         if process.exitcode is not None:
             break
 
@@ -464,7 +464,7 @@ def _writeResult(branch: Branch, status: str, results=None, wallSeconds=None, er
 
 def _resultOf(branch: Branch, whyMissing: str = "the branch has not run") -> dict:
     """The branch's result file, or a failed result if it left none."""
-    result = worker.readJson(os.path.join(branch.directory, worker.RESULT_FILE))
+    result = launcher.readJson(os.path.join(branch.directory, worker.RESULT_FILE))
     if result is None:
         result = _writeResult(branch, "failed", error=whyMissing)
     return result

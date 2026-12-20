@@ -2,11 +2,13 @@
 
 import os
 import subprocess
+import sys
 import time
 import unittest
 from unittest import mock
 
 from armi.cases import codeSnapshots, hosts, launches
+from armi.utils import launcher
 from armi.utils.directoryChangers import TemporaryDirectoryChanger
 
 
@@ -45,6 +47,18 @@ class TestLocalLaunches(unittest.TestCase):
         self.assertIn("hello", launch.log())
         self.assertIn("local", launch.log())
         self.assertIn(f"launch: {os.path.join(self.host.root, 'launches', 'a')}", launch.log())
+
+    def test_theLauncherRunsOnTheStandardLibraryAlone(self):
+        """A copy of the launcher starts a launch without importing ARMI, so the host's ARMI cannot stop it."""
+        script = (
+            "import runpy, sys; runpy.run_path(sys.argv[1]); "
+            "print(sorted(m for m in sys.modules if m == 'armi' or m.startswith('armi.')))"
+        )
+        done = subprocess.run([sys.executable, "-I", "-c", script, launcher.__file__], capture_output=True, text=True)
+        self.assertEqual(done.stdout.strip(), "[]", done.stderr)
+        launch = self.launch("standalone", "true")
+        _until(launch, ("done", "failed"))
+        self.assertTrue(os.path.isfile(os.path.join(launch.directory, launches.LAUNCHER_FILE)))
 
     def test_detachUsesPythonSessionCreation(self):
         commands = []

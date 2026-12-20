@@ -25,7 +25,7 @@ import time
 import traceback
 
 from armi import runLog
-from armi.utils import caseWorker as worker
+from armi.utils import caseWorker as worker, launcher
 
 #: Lines of log handed back when the browser has not seen any yet.
 TAIL_LINES = 400
@@ -250,7 +250,7 @@ class Submission:
         """What the worker said went wrong, from its result file."""
         if state != "failed":
             return None
-        result = worker.readJson(self.directory / worker.RESULT_FILE)
+        result = launcher.readJson(self.directory / worker.RESULT_FILE)
         if result and result.get("error"):
             return result["error"].strip().splitlines()[-1]
         return None

@@ -1,36 +1,121 @@
 """
-Run one launch in its directory, detached from whoever started it: ``python -m armi.utils.launcher <directory>``.
+Run one launch in its directory, detached from whoever started it: ``python -I launcher.py <directory>``.
 
-:py:func:`armi.cases.launches.launch` writes :py:data:`JOB_FILE` into a launch directory on the host and starts this
-module there in a session of its own, so it outlives the connection that started it. It waits for the launches it
-comes after, runs the command with the launch's environment and frozen code, and keeps :py:data:`STATUS_FILE`
-current: ``waiting``, ``running`` (with a heartbeat), then ``done``, ``failed``, ``stopped`` or ``skipped`` (a launch it
-came after did not finish). The command's output goes to :py:data:`LOG_FILE`. A :py:data:`STOP_FILE` in the directory
-stops the command and everything it started.
+:py:func:`armi.cases.launches.launch` writes :py:data:`JOB_FILE` and a copy of this file into a launch directory on the
+host and starts it there in a session of its own, so it outlives the connection that started it. It waits for the
+launches it comes after, runs the command with the launch's environment and frozen code, and keeps
+:py:data:`STATUS_FILE` current: ``waiting``, ``running`` (with a heartbeat), then ``done``, ``failed``, ``stopped`` or
+``skipped`` (a launch it came after did not finish). The command's output goes to :py:data:`LOG_FILE`. A
+:py:data:`STOP_FILE` in the directory stops the command and everything it started.
 
-Like :py:mod:`armi.utils.caseWorker` it needs nothing but the standard library and the directory.
+It needs nothing but the standard library and the directory: no ARMI on the host, so a broken or slow ARMI there (an
+MPI that hangs on import, say) cannot keep a launch from starting. :py:mod:`armi.utils.caseWorker` and the runners take
+the process helpers here from it.
 """
 
+import contextlib
 import datetime
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
 import time
-
-from armi.utils import progress
-from armi.utils.caseWorker import availableMemoryGB, killGroup, readJson
 
 JOB_FILE = "launch.json"
 STATUS_FILE = "launch-status.json"
 LOG_FILE = "launch.log"
 STOP_FILE = "launch-stop"
 
+#: Set for the command to this launch's directory (``armi.utils.progress.LAUNCH_ENV``, repeated here to keep this file
+#: standalone).
+LAUNCH_ENV = "ARMI_LAUNCH"
+
+#: Where Linux says how much memory is left.
+MEMINFO = "/proc/meminfo"
+
+#: Seconds between asking a timed-out task to stop and killing it.
+GRACE_SECONDS = 10
+
 #: Seconds between heartbeats, and between looks at the launches waited on.
 POLL_SECONDS = float(os.environ.get("ARMI_LAUNCH_POLL_SECONDS") or 30)
 
 FINISHED = ("done", "failed", "stopped", "skipped")
+
+
+def readJson(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def killGroup(child):
+    """
+    Stop a process started with ``start_new_session`` and everything it started: politely, then not.
+
+    On POSIX that is its process group. Windows has no process groups, so there the process tree is found with
+    ``psutil`` when it is installed, and otherwise only the process itself is stopped.
+    """
+    if not hasattr(os, "killpg"):
+        _killTree(child)
+        return
+    for sig, wait in ((signal.SIGTERM, GRACE_SECONDS), (signal.SIGKILL, None)):
+        try:
+            os.killpg(child.pid, sig)
+        except ProcessLookupError:
+            return
+        try:
+            child.wait(timeout=wait)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def _killTree(child):
+    try:
+        import psutil
+    except ImportError:
+        processes = []
+    else:
+        try:
+            processes = psutil.Process(child.pid).children(recursive=True)
+        except psutil.NoSuchProcess:
+            processes = []
+    for process in processes:
+        with contextlib.suppress(Exception):
+            process.terminate()
+    child.terminate()
+    try:
+        child.wait(timeout=GRACE_SECONDS)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        child.wait()
+    for process in processes:
+        with contextlib.suppress(Exception):
+            process.kill()
+
+
+def availableMemoryGB() -> float | None:
+    """
+    The memory this machine can still give out without swapping, in GB, or None where it cannot be told.
+
+    Linux's ``MemAvailable``; elsewhere ``psutil``'s figure for the same, when it is installed.
+    """
+    try:
+        with open(MEMINFO) as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) / 1024**2
+    except OSError:
+        pass
+    try:
+        import psutil
+    except ImportError:
+        return None
+    return psutil.virtual_memory().available / 1024**3
 
 
 def now() -> str:
@@ -88,7 +173,7 @@ def run(directory: str) -> int:
     if path:
         env["PYTHONPATH"] = os.pathsep.join(path + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
     # what the command runs notes where it keeps progress records, and its steps, in this launch (armi.utils.progress)
-    env[progress.LAUNCH_ENV] = directory
+    env[LAUNCH_ENV] = directory
     cwd = os.path.join(directory, job.get("cwd") or ".")
     start = time.time()
     with open(os.path.join(directory, LOG_FILE), "a") as log:

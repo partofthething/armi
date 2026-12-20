@@ -19,7 +19,7 @@ from armi.cases.inputModifiers.inputModifiers import (
 from armi.cases.runners import LOST, SKIPPED, TIMED_OUT, LocalRunner, SlurmRunner, SshRunner, _timedOut, linkProducts
 from armi.cases.suiteBuilder import SuiteBuilder
 from armi.cases.sweeps import Sweep
-from armi.utils import caseWorker as worker
+from armi.utils import caseWorker as worker, launcher
 from armi.utils.directoryChangers import TemporaryDirectoryChanger
 
 THIS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -278,7 +278,7 @@ class TestMemoryGuard(unittest.TestCase):
         """The stopped command starts over in a clean directory, once what stopping it freed is back."""
         memory = {"gb": 100.0}
         guard = runners.MemoryGuard(floorGB=10.0, pollSeconds=0.05)
-        realKill, realAdmit = worker.killGroup, guard.admit
+        realKill, realAdmit = launcher.killGroup, guard.admit
         admitted = []
 
         def kill(process):
@@ -294,7 +294,7 @@ class TestMemoryGuard(unittest.TestCase):
             TemporaryDirectoryChanger() as tmp,
             mock.patch.object(runners, "memoryGuard", guard),
             mock.patch.object(runners, "availableMemoryGB", lambda: memory["gb"]),
-            mock.patch.object(worker, "killGroup", kill),
+            mock.patch.object(launcher, "killGroup", kill),
             mock.patch.object(guard, "admit", admit),
         ):
             directories = [os.path.join(tmp.destination, name) for name in ("old", "young")]
@@ -355,7 +355,7 @@ class TestMemoryGuard(unittest.TestCase):
         thread = threading.Thread(target=guard._watch, daemon=True)
         with (
             mock.patch.object(runners, "availableMemoryGB", side_effect=memory),
-            mock.patch.object(worker, "killGroup", side_effect=kill),
+            mock.patch.object(launcher, "killGroup", side_effect=kill),
         ):
             thread.start()
             measured = watched[0].measured.wait(2)

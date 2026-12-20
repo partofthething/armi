@@ -1,4 +1,4 @@
-"""The case worker's portable helpers: stopping a process tree, and the memory left."""
+"""The launcher's portable process helpers: stopping a process tree, and the memory left."""
 
 import subprocess
 import sys
@@ -6,7 +6,7 @@ import time
 import unittest
 from unittest import mock
 
-from armi.utils import caseWorker as worker
+from armi.utils import launcher
 
 #: A process that starts another and both sleep.
 PARENT = (
@@ -34,7 +34,7 @@ class TestKillTree(unittest.TestCase):
             time.sleep(0.1)
         grandchildren = psutil.Process(child.pid).children(recursive=True)
         self.assertTrue(grandchildren)
-        worker._killTree(child)
+        launcher._killTree(child)
         self.assertIsNotNone(child.poll())
         for process in grandchildren:
             with self.assertRaises(psutil.NoSuchProcess):
@@ -45,13 +45,13 @@ class TestKillTree(unittest.TestCase):
 class TestAvailableMemory(unittest.TestCase):
     def test_withoutProcMeminfoPsutilSaysHowMuchIsLeft(self):
         psutil = _psutil()
-        with mock.patch.object(worker, "MEMINFO", "/nonexistent/meminfo"):
-            available = worker.availableMemoryGB()
+        with mock.patch.object(launcher, "MEMINFO", "/nonexistent/meminfo"):
+            available = launcher.availableMemoryGB()
         self.assertAlmostEqual(available, psutil.virtual_memory().available / 1024**3, delta=1.0)
 
     def test_withNeitherNothingIsKnown(self):
         with (
-            mock.patch.object(worker, "MEMINFO", "/nonexistent/meminfo"),
+            mock.patch.object(launcher, "MEMINFO", "/nonexistent/meminfo"),
             mock.patch.dict(sys.modules, {"psutil": None}),
         ):
-            self.assertIsNone(worker.availableMemoryGB())
+            self.assertIsNone(launcher.availableMemoryGB())
