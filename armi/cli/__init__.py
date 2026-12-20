@@ -60,6 +60,7 @@ class EntryPointsPlugin(plugins.ArmiPlugin):
             modify,
             reportsEntryPoint,
             run,
+            runs,
             runSuite,
         )
 
@@ -76,6 +77,7 @@ class EntryPointsPlugin(plugins.ArmiPlugin):
         entryPoints.append(gui.GuiEntryPoint)
         entryPoints.append(launch.LaunchCommand)
         entryPoints.append(launch.LaunchesCommand)
+        entryPoints.append(runs.RunsCommand)
 
         # testing
         entryPoints.append(cleanTemps.CleanTemps)

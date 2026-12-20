@@ -184,6 +184,26 @@ class TestLocalRunner(unittest.TestCase):
             self.assertEqual(stamp, os.path.getmtime(os.path.join(next(iter(suite)).directory, worker.RESULT_FILE)))
             self.assertEqual(suite.resultsTable()[1]["power"], 2.5e6)
 
+    def test_casesKeepProgressRecords(self):
+        """Each case's directory gets a progress record: waiting, then running, then how it ended."""
+        from armi.utils import progress
+
+        with TemporaryDirectoryChanger():
+            builder = toyBuilder()
+            builder.addSweep(Sweep.axis(Power(p) for p in (1.0e6, 2.0e6)))
+            suite = builder.buildSuite(namingFunc=nameByIndex, task=f"{__name__}:reportPower")
+            first, second = list(suite)
+            second.task = f"{__name__}:failing"
+            suite.run(LocalRunner(maxWorkers=2, timeout=120))
+            records = {}
+            for case in suite:
+                with open(progress.recordPath(case.directory, "case")) as f:
+                    records[case.title] = json.load(f)
+            self.assertEqual(records[first.title]["state"], "ok")
+            self.assertEqual(records[second.title]["state"], "failed")
+            self.assertEqual(records[first.title]["title"], first.title)
+            self.assertIsNotNone(records[first.title]["finished"])
+
     def test_dependenciesAndFailures(self):
         with TemporaryDirectoryChanger():
             builder = toyBuilder()

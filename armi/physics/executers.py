@@ -31,22 +31,28 @@ Two layers:
   :py:func:`runExecuters` can run the codes of many executers side by side.
 """
 
+import contextlib
 import glob
 import hashlib
 import os
 import shutil
+import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from armi import runLog
 from armi.context import MPI_RANK, getFastPath
+from armi.utils import progress
 
 #: Data files larger than this are symlinked into a run directory rather than copied: libraries are hundreds of MB.
 SYMLINK_ABOVE_BYTES = 10_000_000
 
 #: How many of a listing's last lines are searched for a code's success marker, and shown when a run fails.
 LISTING_TAIL = 40
+
+#: Seconds between updates of the progress records of the code runs going in this process.
+PROGRESS_SECONDS = float(os.environ.get("ARMI_PROGRESS_SECONDS") or 30)
 
 
 # ---------------------------------------------------------------------------
@@ -72,6 +78,11 @@ class Code:
         runs fine, as a threaded solver can, deserves one.
     inputOnStdin : bool
         Feed the input on standard input (``code < input``) rather than naming it on the command line.
+    progress : callable, optional
+        How far a run has got: ``progress(inputPath, listingPath)`` returns ``{"done": n, "total": m, "detail":
+        text}`` (any of them) from the input and the listing the run is writing, or None if it cannot tell. Called
+        every :py:data:`PROGRESS_SECONDS` while a run goes, for its progress record (:py:mod:`armi.utils.progress`).
+        It must not raise on a listing cut off mid-line.
     """
 
     name: str
@@ -79,6 +90,7 @@ class Code:
     successMarker: str | None = None
     retries: int = 0
     inputOnStdin: bool = True
+    progress: Callable[[str, str], dict | None] | None = None
 
     def command(self, inputName: str, threads: int) -> list:
         """The command line of a run on ``inputName`` with ``threads`` OpenMP threads."""
@@ -213,16 +225,18 @@ class CodeRun:
     def run(self) -> RunResult:
         """Restore the run from the cache, or make it (with retries), bring back its outputs and file it.
 
-        An identical run already being made in this process is waited for and restored, not run a second time.
+        An identical run already being made in this process is waited for and restored, not run a second time. The
+        run's progress record (:py:mod:`armi.utils.progress`) says how it is going throughout.
         """
         if not self.cache:
-            return self._runWithRetries()
+            return self._finish(self._runWithRetries())
         key = self.cacheKey()
         with self.cache.making(key):
             cached = self.restore(key)
             if cached is not None:
+                self.record(state="cached", finished=progress.now(), wallSeconds=0.0)
                 return cached
-            result = self._runWithRetries()
+            result = self._finish(self._runWithRetries())
             if result.succeeded:
                 self.cache.store(
                     key,
@@ -232,12 +246,58 @@ class CodeRun:
                 )
             return result
 
+    # -- progress ---------------------------------------------------------------------------------------------
+
+    def record(self, **fields) -> dict:
+        """Update the run's progress record, in ``.armi-progress`` beside its input."""
+        return progress.write(
+            self.directory,
+            self.stem,
+            kind="code",
+            code=self.code.name,
+            input=os.path.basename(self.inputPath),
+            listing=os.path.basename(self.listingPath),
+            runDir=self.runDir,
+            threads=self.threads,
+            pid=os.getpid(),
+            **fields,
+        )
+
+    def reportProgress(self) -> None:
+        """Ask the code how far the run has got, and put that in its record (just a heartbeat if it cannot tell)."""
+        found = None
+        if self.code.progress is not None:
+            listing = os.path.join(self.runDir, os.path.basename(self.listingPath))
+            try:
+                found = self.code.progress(self.inputPath, listing)
+            except Exception as error:  # a progress reader must never stop a run
+                runLog.debug(f"{self.code.name} progress of {self.stem} could not be read: {error}")
+        fields = {k: found[k] for k in ("done", "total", "detail") if k in found} if found else {}
+        self.record(**fields)
+
+    def _finish(self, result: "RunResult") -> "RunResult":
+        self.record(
+            state="done" if result.succeeded else "failed",
+            finished=progress.now(),
+            wallSeconds=round(result.wallSeconds, 1),
+            returnCode=result.returnCode,
+        )
+        return result
+
     def _runWithRetries(self) -> RunResult:
+        self.record(
+            state="running", started=progress.now(), finished=None, attempt=1, done=None, total=None, returnCode=None
+        )
+        with _following(self):
+            return self._retried()
+
+    def _retried(self) -> RunResult:
         result = self._runOnce()
         for attempt in range(self.retries):
             if result.succeeded:
                 break
             runLog.warning(f"Retrying {os.path.basename(self.inputPath)} (attempt {attempt + 2})")
+            self.record(attempt=attempt + 2, done=None)
             result = self._runOnce()
         return result
 
@@ -379,6 +439,9 @@ def runAll(
     runLog.info(f"Launching {len(runs)} code runs, {workers} at a time")
     for run in runs:
         run.runner = run.runner or runner
+        run.record(
+            state="waiting", queued=progress.now(), started=None, finished=None, done=None, total=None, returnCode=None
+        )
     return runGraph(
         len(runs),
         after or [[] for _ in runs],
@@ -386,6 +449,51 @@ def runAll(
         lambda result: result.succeeded,
         workers,
     )
+
+
+class _Follower:
+    """One thread per process that keeps the progress records of the code runs going in it current."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.runs: set = set()
+        self.thread = None
+
+    def add(self, run: CodeRun):
+        with self.lock:
+            self.runs.add(run)
+            if self.thread is None or not self.thread.is_alive():
+                self.thread = threading.Thread(target=self._loop, name="code-run-progress", daemon=True)
+                self.thread.start()
+
+    def discard(self, run: CodeRun):
+        with self.lock:
+            self.runs.discard(run)
+
+    def _loop(self):
+        while True:
+            time.sleep(PROGRESS_SECONDS)
+            with self.lock:
+                runs = list(self.runs)
+                if not runs:
+                    self.thread = None
+                    return
+            for run in runs:
+                run.reportProgress()
+
+
+_FOLLOWER = _Follower()
+
+
+@contextlib.contextmanager
+def _following(run: CodeRun):
+    """Follow a code run's progress while it goes, and take a last look when it has finished."""
+    _FOLLOWER.add(run)
+    try:
+        yield
+    finally:
+        _FOLLOWER.discard(run)
+    run.reportProgress()
 
 
 # ---------------------------------------------------------------------------

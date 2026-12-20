@@ -92,6 +92,12 @@ export const api = {
   runStatus: (offset) => call("GET", offset === null || offset === undefined ? "/api/run" : `/api/run?offset=${offset}`),
   stopRun: () => call("POST", "/api/run/stop", {}),
 
+  runs: ({ refresh = false, all = false } = {}) =>
+    call("GET", `/api/runs?${query({ refresh: refresh ? 1 : "", all: all ? 1 : "" })}`),
+  runsLog: (host, path, lines = 200) => call("GET", `/api/runs/log?${query({ host, path, lines })}`),
+  runsStop: (host, path, kind) => call("POST", "/api/runs/stop", { host, path, kind }),
+  runsWatch: (entry) => call("POST", "/api/runs/watch", entry),
+
   openResults: (path) => call("POST", "/api/results/open", { path }),
   results: () => call("GET", "/api/results"),
   resultsPositions: (steps) => call("GET", `/api/results/positions?${query({ steps: steps.join(",") })}`),

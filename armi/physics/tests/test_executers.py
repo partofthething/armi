@@ -15,6 +15,7 @@
 
 """Provide tests for the generic Executers."""
 
+import json
 import os
 import stat
 import unittest
@@ -342,3 +343,42 @@ class TestDefaultExecuter(CodeTestCase):
         outputs = executers.runExecuters(executers_, maxWorkers=3)
         self.assertEqual([o.text.splitlines()[0] for o in outputs], ["* block0", "* block1", "* block2"])
         self.assertEqual(self.runs(), 1, "the three inputs differ only in their names, so one run serves all")
+
+
+class TestProgressRecords(CodeTestCase):
+    """Every code run keeps a progress record beside its input (armi.utils.progress)."""
+
+    def record(self, directory, stem):
+        from armi.utils import progress
+
+        with open(progress.recordPath(directory, stem)) as f:
+            return json.load(f)
+
+    def test_statesThroughARun(self):
+        seen = []
+
+        def howFar(inputPath, listingPath):
+            seen.append((os.path.basename(inputPath), os.path.basename(os.path.dirname(listingPath))))
+            return {"done": 3, "total": 4, "detail": "nearly"}
+
+        self.code = executers.Code("stand-in", self.code.executable, successMarker="normal end", progress=howFar)
+        good, bad = self.codeRun("a", "good", cache=self.cache), self.codeRun("a", "bad", body="fail")
+        executers.runAll([good, bad], 2)
+        record = self.record("a", "good")
+        self.assertEqual((record["state"], record["kind"], record["code"]), ("done", "code", "stand-in"))
+        self.assertEqual((record["done"], record["total"], record["detail"]), (3, 4, "nearly"))
+        self.assertEqual(record["listing"], "good.out")
+        self.assertIsNotNone(record["started"])
+        self.assertEqual(self.record("a", "bad")["state"], "failed")
+        self.assertIn(("good.inp", "good.run"), seen)  # asked about the listing being written, in the run folder
+
+        executers.runAll([self.codeRun("b", "good", cache=self.cache)])
+        self.assertEqual(self.record("b", "good")["state"], "cached")
+
+    def test_aBrokenProgressReaderNeverStopsARun(self):
+        def broken(inputPath, listingPath):
+            raise ValueError("cannot parse")
+
+        self.code = executers.Code("stand-in", self.code.executable, successMarker="normal end", progress=broken)
+        self.assertTrue(self.codeRun("a", "p").run().succeeded)
+        self.assertEqual(self.record("a", "p")["state"], "done")

@@ -24,6 +24,8 @@ import sys
 import time
 import traceback
 
+from armi.utils import progress
+
 JOB_FILE = "suite-job.json"
 RESULT_FILE = "suite-result.json"
 LOG_FILE = "suite-worker.log"
@@ -38,6 +40,9 @@ MEMINFO = "/proc/meminfo"
 
 #: Seconds between asking a timed-out task to stop and killing it.
 GRACE_SECONDS = 10
+
+#: Seconds between heartbeats in the case's progress record.
+HEARTBEAT_SECONDS = 30
 
 
 def readJson(path):
@@ -82,6 +87,8 @@ def supervise(directory: str) -> int:
             os.remove(stale)
     start = time.time()
     timeout = job.get("timeout")
+    record(directory, job, state="running", started=progress.now(), finished=None, pid=os.getpid())
+    beat = start
     with open(os.path.join(directory, LOG_FILE), "w") as log:
         child = subprocess.Popen(
             [sys.executable, "-m", "armi.utils.caseWorker", "--child", directory],
@@ -96,6 +103,9 @@ def supervise(directory: str) -> int:
                 break
             except subprocess.TimeoutExpired:
                 pass
+            if time.time() - beat > HEARTBEAT_SECONDS:
+                record(directory, job)
+                beat = time.time()
             if os.path.exists(stopPath):
                 status = "stopped"
             elif timeout and time.time() - start > timeout:
@@ -104,13 +114,28 @@ def supervise(directory: str) -> int:
                 continue
             killGroup(child)
             writeResult(directory, job, status, wallSeconds=round(time.time() - start, 1))
+            record(directory, job, state=status, finished=progress.now(), wallSeconds=round(time.time() - start, 1))
             return 1
     result = readJson(resultPath)
     if result is None:
         with open(os.path.join(directory, LOG_FILE), errors="replace") as log:
             tail = log.read()[-3000:]
         result = writeResult(directory, job, "failed", wallSeconds=round(time.time() - start, 1), error=tail)
+    record(directory, job, state=result["status"], finished=progress.now(), wallSeconds=result.get("wallSeconds"))
     return 0 if result["status"] == "ok" else 1
+
+
+def record(directory: str, job: dict, **fields) -> dict:
+    """Update the case's progress record (:py:mod:`armi.utils.progress`)."""
+    return progress.write(
+        directory,
+        "case",
+        kind="case",
+        title=job.get("title"),
+        task=job.get("task"),
+        description=job.get("description"),
+        **fields,
+    )
 
 
 def killGroup(child):
