@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from armi.utils import progress
 
@@ -121,6 +122,49 @@ class TestScan(unittest.TestCase):
         self.assertEqual(groups["pr1"]["launches"][1]["description"], "The suite")
         self.assertEqual(groups["pr1"]["tree"]["rollup"]["runs"], 3)
         self.assertEqual(entry["groups"][0]["name"], "pr1")  # the latest first
+
+    def test_aLaunchFollowsWhereItsCommandWorks(self):
+        """A command that works outside its launch directory still shows its code runs under the launch."""
+        launch = _launch(self.root, "far", "running", submitted="2026-01-02T00:00:00")
+        elsewhere = tempfile.TemporaryDirectory()
+        self.addCleanup(elsewhere.cleanup)
+        with (
+            mock.patch.dict(os.environ, {progress.LAUNCH_ENV: launch}),
+            mock.patch.object(progress, "_followed", set()),
+        ):
+            self._study(elsewhere.name)
+        group = progress.scan([{"path": self.root}])["entries"][0]["groups"][0]
+        self.assertEqual(group["launches"][0]["follows"][0], os.path.join(elsewhere.name, "suite", "case-a"))
+        followed = group["tree"]["children"]
+        self.assertEqual([child["name"] for child in followed], [os.path.join(elsewhere.name, "suite", "case-a")])
+        self.assertEqual(group["tree"]["rollup"]["runs"], 3, "the case and its lattice runs, under one folder")
+
+    def test_noLaunchNoFollowsOrSteps(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(progress.LAUNCH_ENV, None)
+            self._study(self.root)
+            self.assertIsNone(progress.step("lattice"))
+        self.assertEqual(progress.scan([{"path": self.root}])["entries"][0]["tree"]["rollup"]["runs"], 3)
+
+    def test_stepsKeepTheirHistory(self):
+        launch = _launch(self.root, "steps", "running")
+        with mock.patch.dict(os.environ, {progress.LAUNCH_ENV: launch}):
+            progress.step("lattice", 2, 8)
+            first = progress.step("lattice", 5, 8)
+            progress.step("core states", 0, 40, "rods out")
+        self.assertEqual(first["history"], [], "the same step moving on is not a new one")
+        step = progress.scan([{"path": self.root}])["entries"][0]["groups"][0]["launches"][0]["step"]
+        self.assertEqual(
+            (step["title"], step["done"], step["total"], step["detail"]), ("core states", 0, 40, "rods out")
+        )
+        self.assertEqual([past["title"] for past in step["history"]], ["lattice"])
+
+    def test_aShellScriptCanSayItsStep(self):
+        launch = _launch(self.root, "shell", "running")
+        env = {**os.environ, progress.LAUNCH_ENV: launch}
+        subprocess.run([sys.executable, progress.__file__, "step", "enrichment", "3", "9"], env=env, check=True)
+        with open(os.path.join(launch, progress.LAUNCH_STEP)) as f:
+            self.assertEqual(json.load(f)["total"], 9)
 
     def test_runsStandaloneWithoutArmi(self):
         """A monitor sends the file to machines without ARMI, so it must run on its own."""

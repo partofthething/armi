@@ -19,6 +19,7 @@ import subprocess
 import sys
 import time
 
+from armi.utils import progress
 from armi.utils.caseWorker import availableMemoryGB, killGroup, readJson
 
 JOB_FILE = "launch.json"
@@ -86,6 +87,8 @@ def run(directory: str) -> int:
     path = job.get("pythonPath", [])
     if path:
         env["PYTHONPATH"] = os.pathsep.join(path + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
+    # what the command runs notes where it keeps progress records, and its steps, in this launch (armi.utils.progress)
+    env[progress.LAUNCH_ENV] = directory
     cwd = os.path.join(directory, job.get("cwd") or ".")
     start = time.time()
     with open(os.path.join(directory, LOG_FILE), "a") as log:

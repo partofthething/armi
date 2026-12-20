@@ -39,11 +39,12 @@ class TestLocalLaunches(unittest.TestCase):
         os.makedirs("inputs")
         with open(os.path.join("inputs", "x.txt"), "w") as f:
             f.write("hello\n")
-        launch = self.launch("a", 'cat x.txt; echo "$ARMI_HOST"', inputs="inputs")
+        launch = self.launch("a", 'cat x.txt; echo "$ARMI_HOST"; echo "launch: $ARMI_LAUNCH"', inputs="inputs")
         status = _until(launch, ("done", "failed"))
         self.assertEqual(status["state"], "done")
         self.assertIn("hello", launch.log())
         self.assertIn("local", launch.log())
+        self.assertIn(f"launch: {os.path.join(self.host.root, 'launches', 'a')}", launch.log())
 
     def test_detachUsesPythonSessionCreation(self):
         commands = []

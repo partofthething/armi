@@ -73,6 +73,17 @@ def _bar(fraction, width=16) -> str:
     return "█" * full + "░" * (width - full)
 
 
+def _step(step: dict) -> str:
+    """A launch's steps: those done, then the one going, with how far it has got if it says."""
+    done = [f"✓ {past['title']}" for past in step.get("history") or []]
+    text = f"▶ {step['title']}"
+    if step.get("total"):
+        text += f"  {_bar((step.get('done') or 0) / step['total'], 10)} {step.get('done') or 0}/{step['total']}"
+    if step.get("detail"):
+        text += f"  {step['detail']}"
+    return "  ".join([*done[-3:], text])
+
+
 def _counts(states: dict) -> str:
     order = ("running", "waiting", "done", "ok", "cached", "failed", "lost", "stopped", "timeout", "skipped")
     return " ".join(f"{_MARKS.get(s, s)}{states[s]}" for s in order if states.get(s))
@@ -118,6 +129,8 @@ def _group(group, indent, allRuns) -> list[str]:
         if launch.get("description"):
             text += f"  {launch['description']}"
         lines.append(text)
+        if launch.get("state") in ("running", "waiting") and launch.get("step"):
+            lines.append(f"{indent}      {_step(launch['step'])}")
     if tree:
         lines += _node(tree, indent + "  ", allRuns, top=True)
     return lines

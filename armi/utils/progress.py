@@ -9,6 +9,11 @@ for suite cases (:py:mod:`armi.utils.caseWorker`) and code runs (:py:class:`armi
 says how far a run of it has got through its ``progress`` function, so a plugin that knows its code's listing can
 report steps.
 
+A command run as a launch can work anywhere: the launcher tells it its launch (:py:data:`LAUNCH_ENV`), every record
+written under it notes its directory in the launch (:py:data:`LAUNCH_FOLLOWS`), and a scan shows those directories
+under the launch wherever they are. The command can also say which of its steps it is on (:py:func:`step`, or
+``python -m armi.utils.progress step <title> [done total]`` from a shell script), shown on the launch.
+
 :py:func:`scan` walks directories on one machine and builds the tree a monitor shows: launches
 (:py:mod:`armi.utils.launcher`) grouped by the directory they work in, under each the directories that hold records,
 nested as they are on disk, with counts rolled up. A record that says it is running but whose process is gone on this
@@ -21,6 +26,7 @@ can send this file to a machine that has no ARMI and run it there (``python3 - s
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import os
 import socket
@@ -35,6 +41,18 @@ LAUNCH_JOB = "launch.json"
 LAUNCH_STATUS = "launch-status.json"
 LAUNCH_LOG = "launch.log"
 CASE_LOG = "suite-worker.log"
+
+#: The launch directory a launched command runs under, set by the launcher for everything the command starts.
+LAUNCH_ENV = "ARMI_LAUNCH"
+
+#: The folder of a launch where the records written under it note their directories, one file each.
+LAUNCH_FOLLOWS = ".armi-follows"
+
+#: The step a launched command says it is on (:py:func:`step`).
+LAUNCH_STEP = "launch-step.json"
+
+#: Steps a launch remembers having finished.
+MAX_STEPS = 30
 
 #: States in which a record's process is expected to be alive.
 ACTIVE = ("waiting", "running")
@@ -72,14 +90,64 @@ def write(directory: str, name: str, **fields) -> dict:
     record.setdefault("name", name)
     record["host"] = socket.gethostname()
     record["heartbeat"] = now()
+    _writeJson(path, record)
+    follow(directory)
+    return record
+
+
+def _writeJson(path: str, value) -> None:
+    """Write ``value`` whole or not at all; a file that cannot be written is let go."""
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         scratch = f"{path}.{os.getpid()}.tmp"
         with open(scratch, "w") as f:
-            json.dump(record, f, indent=1)
+            json.dump(value, f, indent=1)
         os.replace(scratch, path)
     except OSError:
         pass
+
+
+#: Directories this process has already noted in its launch.
+_followed: set = set()
+
+
+def follow(directory: str) -> None:
+    """
+    Note ``directory`` in the launch this process runs under, if any, so a scan shows its records under the launch.
+
+    Each directory is its own file, named by a hash of its path, so processes of one launch never write the same file.
+    """
+    launch = os.environ.get(LAUNCH_ENV)
+    directory = os.path.abspath(directory)
+    if not launch or directory in _followed:
+        return
+    _followed.add(directory)
+    name = hashlib.sha1(directory.encode()).hexdigest()[:16] + ".json"
+    path = os.path.join(launch, LAUNCH_FOLLOWS, name)
+    if not os.path.exists(path):
+        _writeJson(path, {"path": directory})
+
+
+def step(title: str, done=None, total=None, detail: str | None = None) -> dict | None:
+    """
+    Say which step a launched command is on: ``step("core states", 12, 40)``. Nothing outside a launch.
+
+    A new title closes the step before it, which the launch keeps (the last :py:data:`MAX_STEPS`), so a monitor shows
+    the steps done as well as the one going.
+    """
+    launch = os.environ.get(LAUNCH_ENV)
+    if not launch:
+        return None
+    path = os.path.join(launch, LAUNCH_STEP)
+    record = _readJson(path) or {}
+    stamp = now()
+    history = list(record.get("history") or [])
+    if record.get("title") and record["title"] != title:
+        history.append({"title": record["title"], "since": record.get("since"), "until": stamp})
+    since = record.get("since") if record.get("title") == title else stamp
+    record = {"title": title, "done": done, "total": total, "detail": detail, "since": since, "updated": stamp}
+    record["history"] = history[-MAX_STEPS:]
+    _writeJson(path, record)
     return record
 
 
@@ -266,8 +334,56 @@ def _launch(launchesDir: str, name: str) -> dict:
         "after": job.get("after") or [],
         "submittedFrom": job.get("submittedFrom"),
         "log": os.path.join(directory, LAUNCH_LOG),
+        "step": _readJson(os.path.join(directory, LAUNCH_STEP)),
+        "follows": _follows(directory),
         **{k: v for k, v in status.items() if k not in ("name",)},
     }
+
+
+def _within(path: str, folder: str) -> bool:
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+
+
+def _follows(launchDir: str) -> list[str]:
+    """The directories a launch's records were written in, as its processes noted them (:py:func:`follow`)."""
+    folder = os.path.join(launchDir, LAUNCH_FOLLOWS)
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return []
+    paths = [(_readJson(os.path.join(folder, n)) or {}).get("path") for n in names if n.endswith(".json")]
+    return sorted(p for p in paths if isinstance(p, str))
+
+
+def _outermost(paths: list[str]) -> list[str]:
+    """The paths that are not inside another of them, in order."""
+    out: list[str] = []
+    for path in sorted(set(paths)):
+        if not any(_within(path, kept) for kept in out):
+            out.append(path)
+    return out
+
+
+def _treeOf(workdir: str, follows: list[str], budget: _Budget) -> dict | None:
+    """
+    The tree of a group of launches: their working directory, with every directory they wrote records in outside it
+    as a child named by its whole path.
+    """
+    tree = _scanTree(workdir, 0, budget) if os.path.isdir(workdir) else None
+    elsewhere = [p for p in _outermost(follows) if not _within(p, workdir)]
+    children = []
+    for path in elsewhere:
+        child = _scanTree(path, 0, budget) if os.path.isdir(path) else None
+        if child is not None:
+            child["name"] = path
+            children.append(child)
+    if not children:
+        return tree
+    if tree is None:
+        tree = {"name": os.path.basename(workdir) or workdir, "path": workdir, "case": None, "runs": [], "children": []}
+    tree["children"] = tree["children"] + children
+    tree["rollup"] = _rollup(tree)
+    return tree
 
 
 def _scanRoot(root: str, budget: _Budget) -> dict:
@@ -284,7 +400,7 @@ def _scanRoot(root: str, budget: _Budget) -> dict:
     out = []
     for workdir, launches in groups.items():
         launches.sort(key=lambda launch: launch.get("submitted") or "")
-        tree = _scanTree(workdir, 0, budget) if os.path.isdir(workdir) else None
+        tree = _treeOf(workdir, [p for launch in launches for p in launch["follows"]], budget)
         out.append({"path": workdir, "name": os.path.basename(workdir), "launches": launches, "tree": tree})
     out.sort(key=lambda group: max(launch.get("submitted") or "" for launch in group["launches"]), reverse=True)
     return {"groups": out}
@@ -347,15 +463,24 @@ def tail(path: str, lines: int = 200, maxBytes: int = 200_000) -> str:
 
 
 def main(argv: list[str]) -> int:
-    """``scan <json list of entries>``, ``tail <path> [lines]``: print the answer (scan as JSON)."""
+    """
+    ``scan <json list of entries>``, ``tail <path> [lines]``: print the answer (scan as JSON).
+    ``step <title> [done total [detail]]``: say which step the launch this runs under is on.
+    """
     command = argv[0] if argv else ""
     if command == "scan":
         json.dump(scan(json.loads(argv[1])), sys.stdout)
         return 0
+    if command == "step":
+        done, total = (argv[2], argv[3]) if len(argv) > 3 else (None, None)
+        step(argv[1], int(done) if done else None, int(total) if total else None, " ".join(argv[4:]) or None)
+        return 0
     if command == "tail":
         sys.stdout.write(tail(argv[1], int(argv[2]) if len(argv) > 2 else 200))
         return 0
-    sys.stderr.write("usage: progress.py scan '<json entries>' | tail <path> [lines]\n")
+    sys.stderr.write(
+        "usage: progress.py scan '<json entries>' | tail <path> [lines] | step <title> [done total [detail]]\n"
+    )
     return 2
 
 

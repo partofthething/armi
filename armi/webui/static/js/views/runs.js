@@ -340,6 +340,7 @@ function groupCard(machine, entry, group) {
   const rollup = group.tree?.rollup;
   const state = groupState(group);
   const description = (group.launches || []).map((l) => l.description).find(Boolean) || entry.description;
+  const going = (group.launches || []).filter((l) => ACTIVE.has(l.state) && l.step).pop();
   const head = h("div.rgroup__head", { dataset: { key }, "aria-selected": String(memo.selected === key),
     onclick: () => pick(key) },
     h("button.rcaret", { type: "button", "aria-expanded": String(open), title: open ? "Fold" : "Unfold",
@@ -348,6 +349,7 @@ function groupCard(machine, entry, group) {
     h("span.rgroup__name", group.name),
     description ? h("span.rgroup__desc", description) : null,
     h("span.spacer"),
+    going ? h("span.item__meta.rgroup__step", { title: "The step its launch is on" }, `▶ ${stepText(going.step)}`) : null,
     rollup?.runs ? [bar(rollup.fraction, { state }), counts(rollup.states),
       h("span.item__meta", state === "running" ? remaining(rollup.fraction, rollup.firstStarted) : "")] : null,
     h("span.item__meta.rgroup__when", group.latest ? ago(group.latest) : ""),
@@ -366,6 +368,12 @@ function shortName(name, group) {
   return name.startsWith(prefix) ? name.slice(prefix.length) : name;
 }
 
+// A launch's step, as its command says (armi.utils.progress.step): its title, then how far it has got.
+function stepText(step) {
+  const count = step.total ? ` ${step.done || 0}/${step.total}` : "";
+  return `${step.title}${count}${step.detail ? ` — ${step.detail}` : ""}`;
+}
+
 function pipeline(machine, group) {
   return h("div.rpipe",
     group.launches.map((launch, i) => {
@@ -375,7 +383,8 @@ function pipeline(machine, group) {
         i ? h("span.rpipe__link", { "aria-hidden": "true" }, "→") : null,
         h("button.rpipe__step", { type: "button", dataset: { key, state: launch.state || "unknown" },
           "aria-selected": String(memo.selected === key),
-          title: `${launch.name}: ${stateOf(launch.state).label}${launch.description ? ` — ${launch.description}` : ""}`,
+          title: `${launch.name}: ${stateOf(launch.state).label}${launch.description ? ` — ${launch.description}` : ""}` +
+            (ACTIVE.has(launch.state) && launch.step ? `\nNow: ${stepText(launch.step)}` : ""),
           onclick: (event) => { event.stopPropagation(); pick(key); } },
           h("span.rstate__mark", { "aria-hidden": "true" }, stateOf(launch.state).mark), shortName(launch.name, group)),
       ];
@@ -562,7 +571,11 @@ function renderInspector() {
       row("Last news", item.latest ? ago(item.latest) : ""));
   } else if (kind === "launch") {
     stoppable = ACTIVE.has(item.state) ? { kind: "launch", path: item.path } : null;
-    fields.push(row("Description", item.description), row("Command", h("span.mono", (item.argv || []).join(" "))),
+    const steps = item.step ? [...(item.step.history || []).map((past) => `✓ ${past.title}`),
+      `${ACTIVE.has(item.state) ? "▶" : "·"} ${stepText(item.step)}`] : [];
+    fields.push(row("Description", item.description),
+      row("Step", steps.length ? h("span", steps.map((text) => h("div", text))) : ""),
+      row("Command", h("span.mono", (item.argv || []).join(" "))),
       row("After", (item.after || []).join(", ")), row("Submitted", clock(item.submitted)),
       row("Started", clock(item.started)), row("Finished", clock(item.finished)),
       row("Took", item.wallSeconds ? duration(item.wallSeconds) : ""),
