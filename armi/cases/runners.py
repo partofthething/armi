@@ -52,7 +52,7 @@ from typing import TYPE_CHECKING
 
 from armi import runLog
 from armi.cases import tasks
-from armi.utils import caseWorker as worker
+from armi.utils import caseWorker as worker, progress
 
 # The runners' own return codes sit below every code a command can return: ``subprocess`` gives a command ended by
 # signal N the code -N, so a command killed from outside (SIGKILL, -9) must not read as one of these.
@@ -122,12 +122,21 @@ class Job:
         result = self.result()
         return bool(result) and result["status"] == "ok" and result["hash"] == self.hash
 
+    def record(self, **fields) -> dict:
+        """Update the case's progress record (:py:mod:`armi.utils.progress`) in its directory."""
+        return worker.record(
+            self.directory,
+            {"title": self.title, "task": self.task, "description": self.case.cs["comment"] or None},
+            **fields,
+        )
+
     def spec(self, app: str | None, timeout: float | None) -> dict:
         return {
             "title": self.title,
             "hash": self.hash,
             "settings": self.settingsFile,
             "task": self.task,
+            "description": self.case.cs["comment"] or None,
             "app": app,
             "timeout": timeout,
             "dependencies": {d.title: os.path.relpath(d.directory, self.directory) for d in self.dependencies},
@@ -164,6 +173,8 @@ class SuiteRunner:
         pending = [job for job in jobs if self.rerun or not job.isDone()]
         statuses = {job.title: "cached" for job in jobs if job not in pending}
         runLog.important(f"{type(self).__name__}: {len(pending)} of {len(jobs)} cases to run, {len(statuses)} cached")
+        for job in pending:
+            job.record(state="waiting", queued=progress.now(), started=None, finished=None, pid=os.getpid())
         self.prepare(pending)
 
         position = {id(job): i for i, job in enumerate(pending)}
@@ -174,6 +185,7 @@ class SuiteRunner:
         for job, status in zip(pending, outcomes):
             if status is None:
                 runLog.warning(f"Skipped {job.title}: a case it depends on did not succeed")
+                job.record(state="skipped", finished=progress.now())
             statuses[job.title] = status or "skipped"
 
         return {job.title: self._finalResult(job, statuses[job.title]) for job in jobs}

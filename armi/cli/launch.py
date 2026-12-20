@@ -26,6 +26,7 @@ class LaunchCommand(EntryPoint):
             "--repository", nargs="+", default=[], help="More git working trees to freeze with the application's."
         )
         self.parser.add_argument("--no-freeze", action="store_true", help="Use the host's code, not frozen code.")
+        self.parser.add_argument("--description", help="What the launch is for, shown by armi runs and the GUI.")
         self.parser.add_argument("argv", nargs=argparse.REMAINDER, help="The command, after --.")
 
     def invoke(self):
@@ -45,6 +46,7 @@ class LaunchCommand(EntryPoint):
             env=env,
             freezeCode=not self.args.no_freeze,
             repositories=self.args.repository,
+            description=self.args.description,
         )
         return 0
 

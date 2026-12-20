@@ -145,6 +145,7 @@ def launch(
     env: dict | None = None,
     freezeCode: bool = True,
     repositories: Sequence[str] = (),
+    description: str | None = None,
 ) -> Launch:
     """
     Start ``argv`` on ``host`` as the launch ``name``, and return it.
@@ -166,6 +167,8 @@ def launch(
         Run on frozen code (the default), or on whatever the host's environment imports.
     repositories : list of str
         More git working trees to freeze with the application's, whose packages the command imports.
+    description : str, optional
+        What the launch is for, in a sentence, for whoever follows it (``armi runs``, the GUI's Runs view).
     """
     existing = Launch(host, name)
     state = existing.status()["state"]
@@ -189,6 +192,7 @@ def launch(
 
     job = {
         "name": name,
+        "description": description,
         "argv": list(argv),
         "cwd": cwd,
         "after": list(after),

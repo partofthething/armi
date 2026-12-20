@@ -72,6 +72,7 @@ class Session:
         self._catalog = None
         self._catalogOrder = None
         self.results = None
+        self._monitor = None
 
         if csPath:
             self._loadSettings(csPath)
@@ -568,6 +569,62 @@ class Session:
         except RuntimeError as ee:
             return 502, {"error": str(ee)}
         return 200, self.run.read(None)
+
+    # -- following runs everywhere (armi.cases.monitor) ------------------------------------------
+
+    @property
+    def monitor(self):
+        if self._monitor is None:
+            from armi.cases.monitor import Monitor
+
+            self._monitor = Monitor()
+        return self._monitor
+
+    def runsSnapshot(self, query):
+        """Every machine on the watch list and what runs there: launches, cases, code runs and their progress."""
+        return 200, self.monitor.snapshot(refresh=query.get("refresh") == "1", everything=query.get("all") == "1")
+
+    def runsLog(self, query):
+        """The end of a log or listing of a run being followed."""
+        host, path = query.get("host"), query.get("path")
+        if not host or not path:
+            return 400, {"error": "Say which host and which file."}
+        try:
+            lines = int(query.get("lines") or 200)
+            return 200, {"text": self.monitor.tail(host, path, lines)}
+        except PermissionError as ee:
+            return 403, {"error": str(ee)}
+        except Exception as ee:
+            return 502, {"error": f"Could not read {path} on {host}: {ee}"}
+
+    def runsStop(self, body):
+        """Ask a launch or a case of yours to stop."""
+        try:
+            asked = self.monitor.stop(body.get("host", ""), body.get("path", ""), body.get("kind", ""))
+        except PermissionError as ee:
+            return 403, {"error": str(ee)}
+        except ValueError as ee:
+            return 400, {"error": str(ee)}
+        except Exception as ee:
+            return 502, {"error": f"Could not ask it to stop: {ee}"}
+        runLog.important(f"Asked {body.get('host')}:{body.get('path')} to stop ({asked})")
+        return 200, {"asked": asked}
+
+    def runsWatch(self, body):
+        """Follow another directory, or stop following one (``body["remove"]``)."""
+        from armi.cases import monitor
+
+        host, path = (body.get("host") or "").strip(), (body.get("path") or "").strip()
+        if not host or not path:
+            return 400, {"error": "Say which host and which directory."}
+        if body.get("remove"):
+            if not monitor.removeWatch(host, path):
+                return 404, {"error": f"{host}:{path} is not on the watch list."}
+            return 200, {"removed": f"{host}:{path}"}
+        watch = monitor.addWatch(
+            host, path, body.get("description") or None, body.get("owner") or None, bool(body.get("readOnly"))
+        )
+        return 200, {"added": watch.key}
 
     # -- file picker ------------------------------------------------------------------------------
 

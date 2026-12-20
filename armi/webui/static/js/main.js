@@ -18,6 +18,7 @@ import { settingsView } from "./views/settings.js";
 import { yamlView } from "./views/yaml.js";
 import { openResults, reloadResults, resultsView } from "./views/results.js";
 import { fuelCostView } from "./views/fuelcost.js";
+import { runsView } from "./views/runs.js";
 
 const VIEWS = [
   { id: "core", label: "Core", icon: "core", view: coreView, needsBp: true },
@@ -30,6 +31,7 @@ const VIEWS = [
   { id: "yaml", label: "File", icon: "yaml", view: yamlView, needsBp: true },
   { id: "results", label: "Results", icon: "results", view: resultsView, needsBp: false },
   { id: "fuelcost", label: "Fuel $", icon: "fuelcost", view: fuelCostView, needsBp: false },
+  { id: "runs", label: "Runs", icon: "runs", view: runsView, needsBp: false },
 ];
 
 const el = {

@@ -53,6 +53,14 @@ const PATHS = {
     "M14.6 9.2c-.5-1-1.5-1.5-2.6-1.5-1.5 0-2.6.8-2.6 2s1.1 1.7 2.6 2.1 2.7.9 2.7 2.2-1.2 2.1-2.7 2.1c-1.2 0-2.3-.6-2.7-1.6",
     "M12 6.2v1.5M12 16.3v1.5",
   ],
+  // Runs: a tree of jobs, one branch still filling.
+  runs: [
+    "M5 5h4v4H5z",
+    "M7 9v9h4M7 13.5h4",
+    "M11 11.5h8v4h-8z",
+    "M11 16h8v4h-8z",
+    "M11 11.5h4.5v4H11z",
+  ],
   // The file itself.
   yaml: [
     "M6 3h8l4 4v14H6z",
