@@ -124,7 +124,8 @@ def _pattern(name: str) -> re.Pattern:
 
 def normalize(text: str, name: str | None) -> str:
     """``text`` with the run's name replaced by :py:data:`NAME`; unchanged without a name."""
-    return _pattern(name).sub(NAME, text) if name else text
+    # A big output (a flux) rarely holds the name at all, and finding it is far quicker than the pattern.
+    return _pattern(name).sub(NAME, text) if name and name in text else text
 
 
 #: The spaces padding a line after a name: a run of two or more, or those ending the line.
