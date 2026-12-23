@@ -17,7 +17,8 @@ Backends implement one primitive, :py:meth:`SuiteRunner.runCommand`: run a comma
 runs things, and leave the directory holding what it wrote. A case job is just the worker command run in the case
 directory. :py:class:`LocalRunner` runs commands as subprocesses; :py:class:`SshRunner` copies the directory to a
 remote host with rsync, runs the command there and copies it back; :py:class:`SlurmRunner` submits each command as a
-batch job on a cluster that shares the file system, and many at once as a job array. Another batch system (PBS, say)
+batch job on a cluster that shares the file system, and many at once as a job array; :py:class:`HostPool` spreads
+commands over several of these, each taking as many at once as it has room for. Another batch system (PBS, say)
 follows the Slurm runner: write a script that runs the command in the directory, submit it and wait for it.
 
 Because the primitive knows nothing about cases, the same runners serve work in the middle of a run:
@@ -70,6 +71,10 @@ LOST = -1002
 #: What :py:class:`LocalRunner` returns for a command the :py:class:`MemoryGuard` stopped more often than it reruns
 #: one.
 OUT_OF_MEMORY = -1003
+
+#: What :py:class:`SshRunner` returns when copying a command's directory to or from the host, or starting the command
+#: there, failed (the host refused the connection, say): the command may not have run, and a retry may well succeed.
+UNREACHABLE = -1004
 
 
 def _timedOut(returnCode: int, timeout: float | None, elapsed: float | None) -> bool:
@@ -648,6 +653,9 @@ class LocalRunner(SuiteRunner):
         if threadsPerJob:
             self.env.setdefault("OMP_NUM_THREADS", str(threadsPerJob))
 
+    def __repr__(self):
+        return "<LocalRunner>"
+
     def execute(self, job: Job):
         """Run the worker for ``job``; its code runs (a study's lattices, say) are guarded one by one inside it."""
         self.runCommand(job.directory, [self.python, "-m", "armi.utils.caseWorker", "."], nested=True)
@@ -735,6 +743,14 @@ class SshRunner(SuiteRunner):
         ``connectEvery`` seconds: refreshing a short-lived SSH certificate, say.
     connectEvery : float
         Seconds a ``connect`` lasts.
+    sharedPaths : list of str, optional
+        Directories the host has at the same paths as here (a nuclear data library, a code build). A symbolic link in a
+        command's directory (a large data file a :py:class:`~armi.physics.executers.CodeRun` links rather than copies)
+        that points into one of them goes as a link; one that points anywhere else goes as a copy of its file, and is
+        not copied back. Without ``sharedPaths`` every link goes as a link, so the host must have every target.
+    keepRemote : bool
+        Keep each command's directory on the host after it has been copied back. A suite needs it (dependent cases
+        find each other there); bare commands, each in a directory of its own, do not.
     """
 
     def __init__(
@@ -752,6 +768,8 @@ class SshRunner(SuiteRunner):
         sshOptions: Sequence[str] = (),
         connect: str | None = None,
         connectEvery: float = 1800.0,
+        sharedPaths: Sequence[str] | None = None,
+        keepRemote: bool = True,
     ):
         super().__init__(maxWorkers, timeout, rerun)
         self.host = host
@@ -764,14 +782,23 @@ class SshRunner(SuiteRunner):
         self.sshOptions = [os.path.expanduser(o) for o in sshOptions]
         self.connect = connect
         self.connectEvery = connectEvery
+        self.sharedPaths = None if sharedPaths is None else [os.path.expanduser(p) for p in sharedPaths]
+        self.keepRemote = keepRemote
         self._connected = None
         self._connectLock = threading.Lock()
 
     def plan(self, suite):
         jobs = super().plan(suite)
+        self.mirror(jobs)
+        return jobs
+
+    def mirror(self, jobs: Sequence[Job]):
+        """Mirror the deepest directory holding every job's under ``remoteRoot``, unless ``localRoot`` was given."""
         if self.localRoot is None and jobs:
             self.localRoot = os.path.commonpath([j.directory for j in jobs] + [os.path.dirname(jobs[0].directory)])
-        return jobs
+
+    def __repr__(self):
+        return f"<SshRunner {self.host}>"
 
     def remoteDirectory(self, directory: str) -> str:
         root = self.localRoot or os.path.dirname(os.path.abspath(directory))
@@ -794,21 +821,54 @@ class SshRunner(SuiteRunner):
                 "export PYTHONPATH=" + shlex.quote(os.pathsep.join(self.pythonPath)) + '"${PYTHONPATH:+:$PYTHONPATH}"'
             )
         steps.append(command)
+        try:
+            return self._runThere(directory, remote, " && ".join(steps), timeout)
+        except subprocess.CalledProcessError as error:
+            runLog.warning(f"{self.host} could not run {argv[0]} in {directory}: {error}")
+            return UNREACHABLE
+        finally:
+            if not self.keepRemote:
+                self._ssh(f"rm -rf {shlex.quote(remote)}", check=False)
+
+    def _runThere(self, directory: str, remote: str, script: str, timeout) -> int:
+        """Copy ``directory`` to ``remote``, run ``script`` there through bash, copy it back; the exit code."""
+        copied = self.linksToCopy(directory)
+        exclude = [f"--exclude=/{name}" for name in copied]
         self._ssh(f"mkdir -p {shlex.quote(remote)}")
-        self._rsync(directory + "/", f"{self.host}:{remote}/")
+        self._rsync(directory + "/", f"{self.host}:{remote}/", options=exclude)
+        if copied:
+            self._rsync(
+                directory + "/", f"{self.host}:{remote}/", options=["--copy-links", "--files-from=-"], files=copied
+            )
         # the remote login shell may not be bash (fish, say), so run the steps through bash explicitly
         start = time.monotonic()
-        process = self._sshStart("bash -c " + shlex.quote(" && ".join(steps)))
+        process = self._sshStart("bash -c " + shlex.quote(script))
         while True:
             try:
                 returnCode = process.wait(timeout=self.syncEvery)
                 break
             except subprocess.TimeoutExpired:
                 # a copy taken mid-write is replaced by the next one, so a failure here is not worth stopping for
-                self._rsync(f"{self.host}:{remote}/", directory + "/", check=False, quiet=True)
+                self._rsync(f"{self.host}:{remote}/", directory + "/", check=False, quiet=True, options=exclude)
         elapsed = time.monotonic() - start
-        self._rsync(f"{self.host}:{remote}/", directory + "/")
+        self._rsync(f"{self.host}:{remote}/", directory + "/", options=exclude)
         return TIMED_OUT if _timedOut(returnCode, timeout, elapsed) else returnCode
+
+    def linksToCopy(self, directory: str) -> list[str]:
+        """The symbolic links in ``directory`` (relative paths) whose targets the host does not share."""
+        if self.sharedPaths is None:
+            return []
+        shared = [os.path.realpath(p) for p in self.sharedPaths]
+        links = []
+        for root, _dirs, files in os.walk(directory):
+            for name in files:
+                path = os.path.join(root, name)
+                if not os.path.islink(path):
+                    continue
+                target = os.path.realpath(path)
+                if not any(os.path.commonpath([target, p]) == p for p in shared):
+                    links.append(os.path.relpath(path, directory))
+        return sorted(links)
 
     def requestStop(self, directory: str):
         remote = os.path.join(self.remoteDirectory(directory), worker.STOP_FILE)
@@ -844,15 +904,18 @@ class SshRunner(SuiteRunner):
             text=capture,
         )
 
-    def _rsync(self, source, destination, check=True, quiet=False):
+    def _rsync(self, source, destination, check=True, quiet=False, options=(), files=None):
+        """``rsync -a`` with ``options``; ``files`` (relative paths) are fed to ``--files-from=-``."""
         self.ensureConnected()
         output = subprocess.DEVNULL if quiet else None
         subprocess.run(
-            ["rsync", "-a", "-e", shlex.join(self.sshCommand()), source, destination],
+            ["rsync", "-a", *options, "-e", shlex.join(self.sshCommand()), source, destination],
             check=check,
-            stdin=subprocess.DEVNULL,
+            input="".join(f"{f}\n" for f in files) if files is not None else None,
+            stdin=None if files is not None else subprocess.DEVNULL,
             stdout=output,
             stderr=output,
+            text=files is not None,
         )
 
 
@@ -1009,6 +1072,87 @@ class SlurmRunner(SuiteRunner):
         except (OSError, ValueError, IndexError):
             return LOST
         return TIMED_OUT if _timedOut(code, timeout, elapsed) else code
+
+
+class HostPool(SuiteRunner):
+    """
+    Spread commands over several runners -- this machine and others over SSH, say -- each taking up to its own number
+    at once.
+
+    A command goes to the first runner, in the order given, with a free place, so the first should be the one to fill
+    first (this machine, or the biggest). It waits while every place is taken. Each runner stages files its own way
+    (:py:class:`SshRunner` copies the command's directory there and back), and the command's directory holds what it
+    wrote afterwards wherever it ran. :py:meth:`SuiteRunner.runCommands` and
+    :py:func:`armi.physics.executers.runAll` keep up to :py:attr:`maxWorkers` going, the places of all the runners
+    together.
+
+    Parameters
+    ----------
+    runners : list of (SuiteRunner, int)
+        Each runner and how many commands it takes at once.
+    timeout : float, optional
+        Seconds a command may run, when its caller gives none.
+    """
+
+    def __init__(self, runners: Sequence[tuple["SuiteRunner", int]], timeout: float | None = None, rerun=False):
+        runners = [(runner, int(places)) for runner, places in runners if places > 0]
+        if not runners:
+            raise ValueError("A host pool needs at least one runner with room for a command")
+        super().__init__(sum(places for _, places in runners), timeout, rerun)
+        self.runners = [runner for runner, _ in runners]
+        self.places = [places for _, places in runners]
+        self.busy = [0] * len(self.runners)
+        self._free = threading.Condition()
+        self._where: dict[str, int] = {}
+
+    def __repr__(self):
+        return f"<HostPool {', '.join(f'{r!r}: {n}' for r, n in zip(self.runners, self.places))}>"
+
+    @contextlib.contextmanager
+    def _place(self, directory: str):
+        """Hold a place on the first runner that has one, waiting for one if need be; yield the runner."""
+        with self._free:
+            while True:
+                index = next((i for i, n in enumerate(self.places) if self.busy[i] < n), None)
+                if index is not None:
+                    break
+                self._free.wait()
+            self.busy[index] += 1
+            self._where[os.path.abspath(directory)] = index
+        try:
+            yield self.runners[index]
+        finally:
+            with self._free:
+                self.busy[index] -= 1
+                self._where.pop(os.path.abspath(directory), None)
+                self._free.notify()
+
+    def plan(self, suite):
+        jobs = super().plan(suite)
+        for runner in self.runners:
+            if isinstance(runner, SshRunner):
+                runner.mirror(jobs)
+        return jobs
+
+    def prepare(self, jobs: Sequence[Job]):
+        for runner in self.runners:
+            runner.prepare(jobs)
+
+    def runCommand(self, directory, argv, timeout=None, stdin=None, stdout=None) -> int:
+        with self._place(directory) as runner:
+            runLog.debug(f"{argv[0]} in {directory} runs on {runner!r}")
+            return runner.runCommand(directory, argv, timeout=timeout or self.timeout, stdin=stdin, stdout=stdout)
+
+    def execute(self, job: Job):
+        with self._place(job.directory) as runner:
+            runner.execute(job)
+
+    def requestStop(self, directory: str):
+        index = self._where.get(os.path.abspath(directory))
+        if index is None:
+            super().requestStop(directory)
+        else:
+            self.runners[index].requestStop(directory)
 
 
 def runGraph(

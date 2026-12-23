@@ -14,14 +14,19 @@ file names them (:py:func:`loadHosts`), so a run is sent to a machine by name::
       setup: source ~/env.sh                         # bash run before every command there
       env: {OMP_NUM_THREADS: "1"}
       memoryFloorGB: 20                              # the memory guard's floor for runs there
+      sharedPaths: [/data/nuclear]                   # there at the same paths as here
     workstation: {}                                  # this machine
 
 The file is ``ARMI_HOSTS``, or ``~/.config/armi/hosts.yaml``. A host without an address is this machine.
+
+Several hosts can share out the commands of one stage (:py:func:`pool`): ``pool(["local:32", "big-vm:8"])`` runs up to
+32 at once here and 8 on ``big-vm``.
 """
 
 import os
 import shlex
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass, field, fields
 
 from ruamel.yaml import YAML
@@ -51,6 +56,9 @@ class Host:
     memoryFloorGB: float = 0.0
     #: Cores runs there may use; all of them when not given.
     cores: int | None = None
+    #: Directories the host has at the same paths as here; a link in a command's directory to anywhere else goes there
+    #: as a copy (:py:class:`~armi.cases.runners.SshRunner`). None: the host has every path a link points to.
+    sharedPaths: list[str] | None = None
 
     @property
     def isLocal(self) -> bool:
@@ -74,6 +82,7 @@ class Host:
             sshOptions=self.sshOptions,
             connect=self.connect,
             connectEvery=self.connectEvery,
+            sharedPaths=self.sharedPaths,
             **options,
         )
 
@@ -114,3 +123,26 @@ def host(name: str, path: str | None = None) -> Host:
     if name not in hosts:
         raise KeyError(f"No host {name}; the hosts file names {', '.join(sorted(hosts))}")
     return hosts[name]
+
+
+def pool(spec: Sequence[str], path: str | None = None, timeout: float | None = None):
+    """
+    A :py:class:`~armi.cases.runners.HostPool` over hosts of the hosts file, from ``"name"`` or ``"name:places"``
+    entries: each takes up to ``places`` commands at once (its ``cores`` when not given; this machine's processors
+    for ``local``), and they fill in the order given. Remote hosts keep nothing of a command once it is copied back.
+    """
+    from armi.cases import runners
+
+    hosts = loadHosts(path)
+    members = []
+    for entry in spec:
+        name, _, places = str(entry).strip().partition(":")
+        if name not in hosts:
+            raise KeyError(f"No host {name}; the hosts file names {', '.join(sorted(hosts))}")
+        each = hosts[name]
+        count = int(places) if places else each.cores or (os.cpu_count() if each.isLocal else None)
+        if not count:
+            raise ValueError(f"Say how many commands {name} takes at once ({name}:n), or give it cores")
+        options = {} if each.isLocal else {"keepRemote": False}
+        members.append((each.runner(**options), count))
+    return runners.HostPool(members, timeout=timeout)

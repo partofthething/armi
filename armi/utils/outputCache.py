@@ -44,6 +44,11 @@ running the code again. Nothing has to be named to be shared, and nothing is sha
 
       python -m armi.utils.outputCache equate <cache> <new executable> <executable it computes the same as>
 
+* **Bounded if asked.** :py:meth:`OutputCache.prune` removes the entries used least recently until the cache fits a
+  size; restoring an entry counts as using it. From a shell::
+
+      python -m armi.utils.outputCache prune <cache> <gigabytes>
+
 * **One run per key at a time, in a process.** Hold :py:meth:`OutputCache.making` while making a run, and an identical
   run started alongside it waits for it and restores its outputs instead of running the code again.
 
@@ -362,6 +367,9 @@ class OutputCache:
                 with contextlib.suppress(OSError):
                     os.remove(target)
             return None
+        # the manifest's time is when the entry was last used, for prune
+        with contextlib.suppress(OSError):
+            os.utime(os.path.join(entry, MANIFEST_NAME))
         runLog.info(f"Restored {len(restored)} outputs from {entry}")
         return restored
 
@@ -400,6 +408,41 @@ class OutputCache:
             # Another process filed the same run first; theirs is as good as this one.
             shutil.rmtree(scratch, ignore_errors=True)
 
+    def entries(self) -> list[tuple[str, float, int]]:
+        """Every complete entry: its directory, when it was last filed or restored, and its size in bytes."""
+        found = []
+        if not os.path.isdir(self.root):
+            return found
+        for shard in os.scandir(self.root):
+            if not shard.is_dir() or shard.name.startswith("."):
+                continue
+            for entry in os.scandir(shard.path):
+                try:
+                    used = os.stat(os.path.join(entry.path, MANIFEST_NAME)).st_mtime
+                    size = sum(f.stat().st_size for f in os.scandir(entry.path) if f.is_file())
+                except OSError:  # not an entry, or one being filed or removed
+                    continue
+                found.append((entry.path, used, size))
+        return found
+
+    def prune(self, maxBytes: float) -> int:
+        """
+        Remove the entries used least recently until the cache holds at most ``maxBytes``; return the bytes removed.
+
+        An entry another process is restoring as it goes is no harm: that restore fails, as a miss, and runs the code.
+        """
+        entries = sorted(self.entries(), key=lambda e: e[1])
+        total = sum(size for _, _, size in entries)
+        removed = 0
+        for path, _used, size in entries:
+            if total - removed <= maxBytes:
+                break
+            shutil.rmtree(path, ignore_errors=True)
+            removed += size
+        if removed:
+            runLog.info(f"{self}: removed {removed / 1e6:.0f} MB of the entries used least recently")
+        return removed
+
 
 def _filedLength(manifest: dict) -> int | None:
     """
@@ -420,7 +463,7 @@ def fromSettings(cs) -> OutputCache | None:
 
 
 def main(argv: Sequence[str] | None = None):
-    """``python -m armi.utils.outputCache equate <cache> <executable> <same as>``."""
+    """``python -m armi.utils.outputCache equate <cache> <executable> <same as>``, or ``prune <cache> <gigabytes>``."""
     import argparse
 
     parser = argparse.ArgumentParser(prog="python -m armi.utils.outputCache", description=__doc__.split("\n\n")[0])
@@ -429,7 +472,14 @@ def main(argv: Sequence[str] | None = None):
     equate.add_argument("cache", help="the cache directory")
     equate.add_argument("executable", help="the new executable")
     equate.add_argument("sameAs", help="the executable whose entries it may use")
+    prune = commands.add_parser("prune", help="remove the entries used least recently until the cache fits a size")
+    prune.add_argument("cache", help="the cache directory")
+    prune.add_argument("gigabytes", type=float, help="the most the cache may hold")
     args = parser.parse_args(argv)
+    if args.command == "prune":
+        removed = OutputCache(args.cache).prune(args.gigabytes * 1e9)
+        print(f"Removed {removed / 1e6:.0f} MB from {args.cache}")
+        return
     identity = OutputCache(args.cache).equate(args.executable, args.sameAs)
     print(f"{args.executable} uses the entries of code {identity[:12]}")
 

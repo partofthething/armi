@@ -16,7 +16,17 @@ from armi.cases.inputModifiers.inputModifiers import (
     FunctionModifier,
     SettingsModifier,
 )
-from armi.cases.runners import LOST, SKIPPED, TIMED_OUT, LocalRunner, SlurmRunner, SshRunner, _timedOut, linkProducts
+from armi.cases.runners import (
+    LOST,
+    SKIPPED,
+    TIMED_OUT,
+    HostPool,
+    LocalRunner,
+    SlurmRunner,
+    SshRunner,
+    _timedOut,
+    linkProducts,
+)
 from armi.cases.suiteBuilder import SuiteBuilder
 from armi.cases.sweeps import Sweep
 from armi.utils import caseWorker as worker, launcher
@@ -624,7 +634,7 @@ class TestSshRunner(unittest.TestCase):
         with (
             mock.patch.object(SshRunner, "_ssh", side_effect=lambda cmd, check=True: sent.append(cmd) or 0),
             mock.patch.object(SshRunner, "_sshStart", side_effect=lambda cmd: sent.append(cmd) or finished),
-            mock.patch.object(SshRunner, "_rsync", side_effect=lambda a, b: sent.append(("rsync", a, b))),
+            mock.patch.object(SshRunner, "_rsync", side_effect=lambda a, b, **kw: sent.append(("rsync", a, b))),
         ):
             code = runner.runCommand("/local/root/run/c1", ["solver"], timeout=60, stdin="case.inp", stdout="case.out")
         self.assertEqual(code, 0)
@@ -635,6 +645,109 @@ class TestSshRunner(unittest.TestCase):
             "bash -c 'cd /remote/root/run/c1 && source env.sh && timeout -k 10 60 solver < case.inp > case.out 2>&1'",
         )
         self.assertEqual(sent[3], ("rsync", "me@host:/remote/root/run/c1/", "/local/root/run/c1/"))
+
+
+class TestSshRunnerStaging(unittest.TestCase):
+    """Links to what the host does not share go there as copies, and do not come back."""
+
+    def test_linksOutsideTheSharedPathsAreCopied(self):
+        with TemporaryDirectoryChanger() as here:
+            for name in ("shared", "local", "run"):
+                os.makedirs(name)
+            for name in ("shared/library", "local/restart"):
+                pathlib.Path(name).write_text(name)
+            os.symlink(os.path.abspath("shared/library"), "run/library")
+            os.symlink(os.path.abspath("local/restart"), "run/restart")
+            pathlib.Path("run/deck").write_text("deck")
+            runner = SshRunner("me@host", "/remote/root", sharedPaths=[os.path.join(here.destination, "shared")])
+            self.assertEqual(runner.linksToCopy("run"), ["restart"])
+            self.assertEqual(SshRunner("me@host", "/remote/root").linksToCopy("run"), [], "all shared by default")
+
+            calls = []
+            finished = mock.Mock(wait=mock.Mock(return_value=0))
+            with (
+                mock.patch.object(SshRunner, "_ssh", side_effect=lambda cmd, check=True: calls.append(cmd)),
+                mock.patch.object(SshRunner, "_sshStart", return_value=finished),
+                mock.patch.object(SshRunner, "_rsync", side_effect=lambda a, b, **kw: calls.append((a, b, kw))),
+            ):
+                runner.keepRemote = False
+                self.assertEqual(runner.runCommand(os.path.abspath("run"), ["solver"]), 0)
+            there, copy, back, remove = calls[1:]
+            self.assertEqual(there[2], {"options": ["--exclude=/restart"]})
+            self.assertEqual(copy[2], {"options": ["--copy-links", "--files-from=-"], "files": ["restart"]})
+            self.assertTrue(back[0].startswith("me@host:"))
+            self.assertEqual(back[2], {"options": ["--exclude=/restart"]})
+            self.assertTrue(remove.startswith("rm -rf /remote/root/"))
+
+
+class TestSshRunnerUnreachable(unittest.TestCase):
+    def test_aHostThatRefusesIsAFailedRunNotAnError(self):
+        runner = SshRunner("me@host", "/remote/root", keepRemote=False)
+        runner.localRoot = "/local/root"
+        calls = []
+
+        def ssh(command, check=True):
+            calls.append(command)
+            if command.startswith("mkdir") and len(calls) == 1:
+                raise subprocess.CalledProcessError(255, ["ssh"])
+
+        with mock.patch.object(SshRunner, "_ssh", side_effect=ssh), mock.patch.object(SshRunner, "_rsync"):
+            self.assertEqual(runner.runCommand("/local/root/c1", ["solver"]), runners.UNREACHABLE)
+        self.assertEqual(calls[-1], "rm -rf /remote/root/c1", "the remote copy goes either way")
+
+
+class TestHostPool(unittest.TestCase):
+    def test_commandsFillTheFirstRunnerFirstAndNeverOverfillOne(self):
+        with TemporaryDirectoryChanger():
+            first, second = LocalRunner(env={"WHO": "first"}), LocalRunner(env={"WHO": "second"})
+            pool = HostPool([(first, 1), (second, 2)])
+            self.assertEqual(pool.maxWorkers, 3)
+            busiest = {}
+            lock = threading.Lock()
+            original = LocalRunner.runCommand
+
+            def counted(runner, *args, **kwargs):
+                with lock:
+                    runner.running = getattr(runner, "running", 0) + 1
+                    busiest[id(runner)] = max(busiest.get(id(runner), 0), runner.running)
+                try:
+                    return original(runner, *args, **kwargs)
+                finally:
+                    with lock:
+                        runner.running -= 1
+
+            for k in range(6):
+                os.makedirs(f"c{k}")
+            with mock.patch.object(LocalRunner, "runCommand", counted):
+                codes = pool.runCommands(
+                    [{"directory": f"c{k}", "argv": ["sh", "-c", "echo $WHO > who; sleep 0.3"]} for k in range(6)]
+                )
+            self.assertEqual(codes, [0] * 6)
+            self.assertEqual(busiest, {id(first): 1, id(second): 2})
+            who = [pathlib.Path(f"c{k}/who").read_text().strip() for k in range(6)]
+            self.assertEqual(who[0], "first")
+            self.assertEqual(sorted(set(who)), ["first", "second"])
+
+    def test_aPoolNeedsRoom(self):
+        with self.assertRaises(ValueError):
+            HostPool([(LocalRunner(), 0)])
+
+    def test_poolsFromTheHostsFile(self):
+        from armi.cases import hosts
+
+        with TemporaryDirectoryChanger():
+            pathlib.Path("hosts.yaml").write_text(
+                "far:\n  address: me@far\n  cores: 16\n  sharedPaths: [/data]\nnear: {cores: 4}\n"
+            )
+            pool = hosts.pool(["local:3", "far", "near"], path="hosts.yaml")
+            self.assertEqual(pool.places, [3, 16, 4])
+            local, far, near = pool.runners
+            self.assertIsInstance(local, LocalRunner)
+            self.assertIsInstance(far, SshRunner)
+            self.assertEqual((far.host, far.sharedPaths, far.keepRemote), ("me@far", ["/data"], False))
+            self.assertIsInstance(near, LocalRunner)
+            with self.assertRaises(KeyError):
+                hosts.pool(["nowhere"], path="hosts.yaml")
 
 
 class TestSshRunnerFollowing(unittest.TestCase):
