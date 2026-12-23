@@ -680,6 +680,22 @@ class TestSshRunnerStaging(unittest.TestCase):
             self.assertTrue(remove.startswith("rm -rf /remote/root/"))
 
 
+class TestSshRunnerUnreachable(unittest.TestCase):
+    def test_aHostThatRefusesIsAFailedRunNotAnError(self):
+        runner = SshRunner("me@host", "/remote/root", keepRemote=False)
+        runner.localRoot = "/local/root"
+        calls = []
+
+        def ssh(command, check=True):
+            calls.append(command)
+            if command.startswith("mkdir") and len(calls) == 1:
+                raise subprocess.CalledProcessError(255, ["ssh"])
+
+        with mock.patch.object(SshRunner, "_ssh", side_effect=ssh), mock.patch.object(SshRunner, "_rsync"):
+            self.assertEqual(runner.runCommand("/local/root/c1", ["solver"]), runners.UNREACHABLE)
+        self.assertEqual(calls[-1], "rm -rf /remote/root/c1", "the remote copy goes either way")
+
+
 class TestHostPool(unittest.TestCase):
     def test_commandsFillTheFirstRunnerFirstAndNeverOverfillOne(self):
         with TemporaryDirectoryChanger():

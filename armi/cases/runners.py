@@ -72,6 +72,10 @@ LOST = -1002
 #: one.
 OUT_OF_MEMORY = -1003
 
+#: What :py:class:`SshRunner` returns when copying a command's directory to or from the host, or starting the command
+#: there, failed (the host refused the connection, say): the command may not have run, and a retry may well succeed.
+UNREACHABLE = -1004
+
 
 def _timedOut(returnCode: int, timeout: float | None, elapsed: float | None) -> bool:
     """Whether ``returnCode`` means a command ran into its ``timeout``.
@@ -817,6 +821,17 @@ class SshRunner(SuiteRunner):
                 "export PYTHONPATH=" + shlex.quote(os.pathsep.join(self.pythonPath)) + '"${PYTHONPATH:+:$PYTHONPATH}"'
             )
         steps.append(command)
+        try:
+            return self._runThere(directory, remote, " && ".join(steps), timeout)
+        except subprocess.CalledProcessError as error:
+            runLog.warning(f"{self.host} could not run {argv[0]} in {directory}: {error}")
+            return UNREACHABLE
+        finally:
+            if not self.keepRemote:
+                self._ssh(f"rm -rf {shlex.quote(remote)}", check=False)
+
+    def _runThere(self, directory: str, remote: str, script: str, timeout) -> int:
+        """Copy ``directory`` to ``remote``, run ``script`` there through bash, copy it back; the exit code."""
         copied = self.linksToCopy(directory)
         exclude = [f"--exclude=/{name}" for name in copied]
         self._ssh(f"mkdir -p {shlex.quote(remote)}")
@@ -827,7 +842,7 @@ class SshRunner(SuiteRunner):
             )
         # the remote login shell may not be bash (fish, say), so run the steps through bash explicitly
         start = time.monotonic()
-        process = self._sshStart("bash -c " + shlex.quote(" && ".join(steps)))
+        process = self._sshStart("bash -c " + shlex.quote(script))
         while True:
             try:
                 returnCode = process.wait(timeout=self.syncEvery)
@@ -837,8 +852,6 @@ class SshRunner(SuiteRunner):
                 self._rsync(f"{self.host}:{remote}/", directory + "/", check=False, quiet=True, options=exclude)
         elapsed = time.monotonic() - start
         self._rsync(f"{self.host}:{remote}/", directory + "/", options=exclude)
-        if not self.keepRemote:
-            self._ssh(f"rm -rf {shlex.quote(remote)}", check=False)
         return TIMED_OUT if _timedOut(returnCode, timeout, elapsed) else returnCode
 
     def linksToCopy(self, directory: str) -> list[str]:
