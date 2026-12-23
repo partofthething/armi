@@ -179,6 +179,22 @@ class TestOutputCache(unittest.TestCase):
             outputCache.main(["equate", "cache", self.code, old])
         self.assertEqual(self.run_("b", "p24"), (key, "restored"))
 
+    def test_pruneKeepsWhatWasUsedLast(self):
+        keys = [self.run_("a", f"p{k}", deck=f"deck {k}\n")[0] for k in range(3)]
+        for age, key in zip((300, 200, 100), keys):
+            manifest = os.path.join(self.cache.entry(key), outputCache.MANIFEST_NAME)
+            os.utime(manifest, (os.path.getmtime(manifest) - age,) * 2)
+        self.assertEqual(self.run_("b", "p0", deck="deck 0\n")[1], "restored", "a restore is a use")
+        sizes = {path: size for path, _, size in self.cache.entries()}
+        self.assertEqual(len(sizes), 3)
+        removed = self.cache.prune(sum(sizes.values()) - 1)
+        self.assertEqual(removed, sizes[self.cache.entry(keys[1])])
+        self.assertEqual([self.cache.manifest(k) is not None for k in keys], [True, False, True])
+        with mock.patch("builtins.print"):
+            outputCache.main(["prune", "cache", "0"])
+        self.assertEqual(self.cache.entries(), [])
+        self.assertEqual(OutputCache("nowhere").prune(0), 0)
+
     def test_aDamagedEntryIsRemoved(self):
         key, _ = self.run_("a", "p24")
         write(os.path.join(self.cache.entry(key), f"{NAME}.out"), "tampered")
