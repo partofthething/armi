@@ -181,7 +181,9 @@ class TestOutputCache(unittest.TestCase):
 
     def test_aDamagedEntryIsRemoved(self):
         key, _ = self.run_("a", "p24")
-        write(os.path.join(self.cache.entry(key), f"{NAME}.out"), "tampered")
+        stored = os.path.join(self.cache.entry(key), f"{NAME}.out")
+        os.chmod(stored, 0o644)
+        write(stored, "tampered")
         self.assertIsNone(self.cache.retrieve(key, "b", name="p24"))
         self.assertFalse(os.path.exists(self.cache.entry(key)))
 
@@ -192,7 +194,7 @@ class TestOutputCache(unittest.TestCase):
         key, _ = self.run_("a", "p24")
         entry = self.cache.entry(key)
 
-        def failingCopy(source, destination, transform):
+        def failingCopy(source, destination, transform, link=False):
             with open(destination, "w") as f:
                 f.write("trunc")
             raise OSError("disk full")
@@ -227,6 +229,63 @@ class TestOutputCache(unittest.TestCase):
         self.assertEqual(normalize(text, "refl"), f"{NAME} reflector ./{NAME}.out refl-2 REFL")
         self.assertEqual(denormalize(normalize(text, "refl"), "r1"), "r1 reflector ./r1.out refl-2 REFL")
         self.assertEqual(normalize(text, None), text)
+
+    def test_filedOutputsAreReadOnly(self):
+        key, _ = self.run_("a", "p24")
+        stored = os.path.join(self.cache.entry(key), f"{NAME}.out")
+        self.assertFalse(os.stat(stored).st_mode & 0o222)
+
+    def test_anUnchangedOutputIsRestoredAsALink(self):
+        deck = write("a/p24.inp", "deck")
+        key = self.cache.key(self.code, [deck], name="p24")
+        flux = write("a/flux.txt", "no name in here\n")
+        named = write("a/p24.out", "results of p24\n")
+        self.cache.store(key, [flux, named], name="p24")
+        restored = {os.path.basename(p): p for p in self.cache.retrieve(key, "b", name="b12")}
+        stored = os.path.join(self.cache.entry(key), "flux.txt")
+        self.assertTrue(os.path.samefile(restored["flux.txt"], stored), "unchanged: a link to the entry")
+        self.assertFalse(os.path.samefile(restored["b12.out"], os.path.join(self.cache.entry(key), f"{NAME}.out")))
+        with open(restored["b12.out"]) as f:
+            self.assertEqual(f.read(), "results of b12\n")
+        with self.assertRaises(PermissionError):
+            write(restored["flux.txt"], "written through")
+
+    def test_aWritableEntryIsCopiedNotLinked(self):
+        key = self.cache.key(self.code, [write("a/p24.inp", "deck")], name="p24")
+        self.cache.store(key, [write("a/flux.txt", "no name in here\n")], name="p24")
+        stored = os.path.join(self.cache.entry(key), "flux.txt")
+        os.chmod(stored, 0o644)  # as entries were filed before outputs were read-only
+        (restored,) = self.cache.retrieve(key, "b", name="p24")
+        self.assertFalse(os.path.samefile(restored, stored))
+        self.assertEqual(outputCache.seal(self.cache.root), 1)
+        (restored,) = self.cache.retrieve(key, "c", name="p24")
+        self.assertTrue(os.path.samefile(restored, stored))
+
+    def test_aSeedIsReadAndNeverWritten(self):
+        key, _ = self.run_("a", "p24")
+        seeded = OutputCache("own", seeds=[self.cache.root])
+        self.assertIsNotNone(seeded.manifest(key))
+        self.assertIsNotNone(seeded.retrieve(key, "b", name="p24"))
+        seeded.store(key, [write("b/p24.out", "again")], name="p24")
+        self.assertFalse(os.path.exists(seeded.entry(key)), "already in a seed: not filed again")
+        other = seeded.key(self.code, [write("b/b12.inp", "other")], name="b12")
+        seeded.store(other, [write("b/b12.out", "new")], name="b12")
+        self.assertTrue(os.path.exists(seeded.entry(other)))
+        self.assertFalse(os.path.exists(self.cache.entry(other)), "new entries go to the cache's own directory")
+
+    def test_aDamagedSeedEntryIsAMissAndKept(self):
+        key, _ = self.run_("a", "p24")
+        stored = os.path.join(self.cache.entry(key), f"{NAME}.out")
+        os.chmod(stored, 0o644)
+        write(stored, "tampered")
+        seeded = OutputCache("own", seeds=[self.cache.root])
+        self.assertIsNone(seeded.retrieve(key, "b", name="p24"))
+        self.assertTrue(os.path.exists(self.cache.entry(key)))
+
+    def test_fromLocationNamesSeedsAfterTheCache(self):
+        cache = outputCache.fromLocation(os.pathsep.join(["/run/cache", "/seed/one", "/seed/two"]))
+        self.assertEqual((cache.root, cache.seeds), ("/run/cache", ["/seed/one", "/seed/two"]))
+        self.assertIsNone(outputCache.fromLocation(""))
 
     def test_fromSettings(self):
         cs = settings.Settings()

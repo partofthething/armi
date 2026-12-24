@@ -12,7 +12,11 @@ as a named launch:
 * the launch starts detached on the host (:py:mod:`armi.utils.launcher`, copied beside its job) with the host's setup
   and environment, including its memory guard floor, and keeps a status file there;
 * it can come ``after`` other launches on the same host, and then starts only once they are done, and not at all if
-  one of them failed or was stopped. A chain of stages, or a queue of runs, is a list of launches.
+  one of them failed or was stopped. A chain of stages, or a queue of runs, is a list of launches;
+* it may say how much disk it will write (``diskGB``, under ``diskPath``), and is then refused, not started, if that
+  would leave less than ``minFreeGB`` free there, counting what the launches running on that filesystem still expect
+  to write (:py:func:`armi.utils.launcher.diskCheck`). Without ``after`` it is checked here, before it is sent, and
+  again by the launcher as it starts; a launch that waits is checked when it starts.
 
 Each launch is the directory ``<host root>/launches/<name>``: the job (``launch.json``, with the commits of
 everything frozen), its status, its log and, by default, where the command runs. :py:class:`Launch` follows it from
@@ -150,6 +154,9 @@ def launch(
     freezeCode: bool = True,
     repositories: Sequence[str] = (),
     description: str | None = None,
+    diskGB: float | None = None,
+    diskPath: str | None = None,
+    minFreeGB: float | None = None,
 ) -> Launch:
     """
     Start ``argv`` on ``host`` as the launch ``name``, and return it.
@@ -173,6 +180,13 @@ def launch(
         More git working trees to freeze with the application's, whose packages the command imports.
     description : str, optional
         What the launch is for, in a sentence, for whoever follows it (``armi runs``, the GUI's Runs view).
+    diskGB : float, optional
+        The most the launch will write, in GB: its estimate, counted against the disk until it has written it.
+    diskPath : str, optional
+        Where it writes (absolute on the host, ``~/`` allowed): the filesystem checked, and the directory whose growth
+        is what it has written. The working directory by default.
+    minFreeGB : float, optional
+        The least free disk it may leave (:py:data:`armi.utils.launcher.MIN_FREE_GB`, 100 GB, by default).
     """
     existing = Launch(host, name)
     state = existing.status()["state"]
@@ -204,6 +218,11 @@ def launch(
         "pythonPath": pythonPath,
         "code": [asdict(r) for r in frozen],
         "inputs": inputRecord,
+        "disk": {
+            "estimateGB": diskGB or 0.0,
+            "path": diskPath or cwd,
+            "minFreeGB": launcher.MIN_FREE_GB if minFreeGB is None else minFreeGB,
+        },
         "submitted": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
         "submittedFrom": socket.gethostname(),
     }
@@ -214,6 +233,9 @@ def launch(
         # whatever ARMI (if any) the host has, and loading ARMI there cannot keep a launch from starting
         shutil.copy(launcher.__file__, os.path.join(scratch, LAUNCHER_FILE))
         shell.copy(scratch, directory)
+
+    if diskGB and not after:
+        _checkDisk(shell, host, directory, job)
 
     steps = [f"cd {shlex.quote(directory)}"]
     if host.setup:
@@ -230,6 +252,24 @@ def launch(
         f"Launched {name} on {host.name}: {shlex.join(argv)}" + (f", after {', '.join(after)}" if after else "")
     )
     return existing
+
+
+def _checkDisk(shell: _Shell, host: Host, directory: str, job: dict) -> None:
+    """Refuse a launch, before it is started, whose disk estimate the host has no room for (the launcher's check)."""
+    disk = job["disk"]
+    path = disk["path"] or "."
+    if not path.startswith(("/", "~")):
+        path = os.path.join(directory, path)
+    if path.startswith("~/"):
+        path = shell.home() + path[1:]
+    command = (
+        f"cd {shlex.quote(directory)} && ARMI_LAUNCHES_ROOT={shlex.quote(os.path.dirname(directory))} "
+        f"{shlex.quote(host.interpreter)} -I {LAUNCHER_FILE} --disk {shlex.quote(path)} {disk['estimateGB']} "
+        f'{disk["minFreeGB"]}; echo "rc=$?"'
+    )
+    out = shell.run(command, capture=True, check=False).strip().splitlines()
+    if not out or out[-1] != "rc=0":
+        raise RuntimeError(f"{job['name']} refused on {host.name}: {' '.join(out[:-1]) or 'the disk check failed'}")
 
 
 def launches(host: Host) -> dict[str, dict]:

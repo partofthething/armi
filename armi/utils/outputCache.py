@@ -44,6 +44,19 @@ running the code again. Nothing has to be named to be shared, and nothing is sha
 
       python -m armi.utils.outputCache equate <cache> <new executable> <executable it computes the same as>
 
+* **Seeds are read, never written.** A cache can be given read-only seed caches (another run's, a frozen study's):
+  an entry not in the cache itself is looked for in them, in order, and restored from there; what the cache files goes
+  into its own directory only. A damaged entry in a seed is a miss, and is left alone. The setting
+  ``outputCacheLocation`` (or ``ARMI_OUTPUT_CACHE``) names them after the cache's own directory, separated by
+  ``os.pathsep``: ``own:seed:seed``. So a run starts from a shared cache without copying it.
+* **Restoring is linking where it can be.** The outputs are filed read-only. An output restored unchanged (one whose
+  text does not hold the run's name, or a binary one) is hard-linked from the entry rather than copied, on the same
+  filesystem, so a restored lattice costs no disk. Being read-only, a link cannot be written through to the entry: a
+  code that writes into an output it restored fails rather than changing the cache. Entries filed before outputs were
+  read-only are copied, as before; ``seal`` makes a cache's entries read-only so they are linked too::
+
+      python -m armi.utils.outputCache seal <cache>
+
 * **One run per key at a time, in a process.** Hold :py:meth:`OutputCache.making` while making a run, and an identical
   run started alongside it waits for it and restores its outputs instead of running the code again.
 
@@ -87,6 +100,9 @@ EQUIVALENTS_NAME = "equivalent-executables.json"
 
 #: The environment variable naming a machine's shared cache, for cases that do not set ``outputCacheLocation``.
 ENVIRONMENT_VARIABLE = "ARMI_OUTPUT_CACHE"
+
+#: The permissions of a filed output: read-only, so a hard link restored from it cannot be written through.
+READ_ONLY = 0o444
 
 # One lock per (cache root, key) for the runs being made in this process; see OutputCache.making.
 _making: dict[tuple[str, str], threading.Lock] = {}
@@ -184,14 +200,25 @@ def _text(path: PathLike) -> str | None:
         return None
 
 
-def _copy(source: PathLike, destination: PathLike, transform: Callable[[str], str]) -> None:
-    """Copy a file, passing its text through ``transform`` if it is text; anything else is copied as it is."""
+def _copy(source: PathLike, destination: PathLike, transform: Callable[[str], str], link: bool = False) -> None:
+    """
+    Copy a file, passing its text through ``transform`` if it is text; anything else is copied as it is.
+
+    With ``link``, a file that ``transform`` leaves as it is (a binary one, or text it does not change) is hard-linked
+    instead where it can be (the same filesystem, and the source read-only, so the link cannot be written through).
+    """
     text = _text(source)
-    if text is None:
-        shutil.copyfile(source, destination)
-        return
-    with open(destination, "w", encoding="utf-8", newline="") as f:
-        f.write(transform(text))
+    if text is not None:
+        new = transform(text)
+        if new != text or not link:
+            with open(destination, "w", encoding="utf-8", newline="") as f:
+                f.write(new)
+            return
+    if link and not os.stat(source).st_mode & 0o222:
+        with contextlib.suppress(OSError):
+            os.link(source, destination)
+            return
+    shutil.copyfile(source, destination)
 
 
 class OutputCache:
@@ -199,14 +226,16 @@ class OutputCache:
     Code runs filed under the hash of their inputs, in a directory that may be shared.
 
     Each entry is a directory named by its key, under a subdirectory of the key's first two characters, holding the
-    output files (with the run's name taken out of their names and their text) and the manifest.
+    output files (with the run's name taken out of their names and their text) and the manifest. ``seeds`` are caches
+    read when an entry is not in this one, and never written.
     """
 
-    def __init__(self, root: PathLike):
+    def __init__(self, root: PathLike, seeds: Sequence[PathLike] = ()):
         self.root = os.path.abspath(root)
+        self.seeds = [os.path.abspath(s) for s in seeds if os.path.abspath(s) != os.path.abspath(root)]
 
     def __repr__(self):
-        return f"<OutputCache {self.root}>"
+        return f"<OutputCache {self.root}" + (f" seeded from {', '.join(self.seeds)}>" if self.seeds else ">")
 
     def _equivalents(self) -> dict[str, str]:
         """The executables declared to compute the same as others, by digest; see :py:meth:`equate`."""
@@ -300,16 +329,27 @@ class OutputCache:
             return _making.setdefault((self.root, key), threading.Lock())
 
     def entry(self, key: str) -> str:
-        """The directory of the entry filed under ``key``."""
+        """The directory of the entry filed under ``key`` in this cache (not a seed's)."""
         return os.path.join(self.root, key[:2], key)
 
+    def _found(self, key: str) -> tuple[str, dict] | None:
+        """The directory and manifest of the complete entry under ``key``: this cache's, else the first seed's."""
+        for root in (self.root, *self.seeds):
+            entry = os.path.join(root, key[:2], key)
+            path = os.path.join(entry, MANIFEST_NAME)
+            if not os.path.exists(path):
+                continue
+            try:
+                with open(path) as f:
+                    return entry, json.load(f)
+            except (OSError, ValueError):
+                continue
+        return None
+
     def manifest(self, key: str) -> dict | None:
-        """The manifest of the entry under ``key``, or None if there is no complete entry."""
-        path = os.path.join(self.entry(key), MANIFEST_NAME)
-        if not os.path.exists(path):
-            return None
-        with open(path) as f:
-            return json.load(f)
+        """The manifest of the entry under ``key`` (here or in a seed), or None if there is no complete entry."""
+        found = self._found(key)
+        return None if found is None else found[1]
 
     def retrieve(self, key: str, destination: PathLike, name: str | None = None) -> list | None:
         """
@@ -320,10 +360,11 @@ class OutputCache:
         -- an unwritable destination, or another process sharing the cache removing the entry mid-copy -- in which case
         the partial copies are undone and the entry is left intact for another run.
         """
-        manifest = self.manifest(key)
-        if manifest is None:
+        found = self._found(key)
+        if found is None:
             return None
-        entry = self.entry(key)
+        entry, manifest = found
+        seeded = not entry.startswith(self.root + os.sep)
 
         # check every stored output before touching the destination: only a problem with the entry
         # itself (a file missing or not matching its digest) means it is damaged and should be removed
@@ -332,6 +373,9 @@ class OutputCache:
                 if fileDigest(os.path.join(entry, stored)) != digest:
                     raise ValueError(f"{stored} does not match the manifest")
         except (OSError, ValueError) as error:
+            if seeded:  # a seed is read, never written: a miss here
+                runLog.warning(f"Not using the damaged seed cache entry {entry}: {error}")
+                return None
             runLog.warning(f"Removing the damaged cache entry {entry}: {error}")
             shutil.rmtree(entry, ignore_errors=True)
             return None
@@ -349,7 +393,7 @@ class OutputCache:
                 # record the target before copying, so a failure part-way through the write (disk
                 # full, say) still removes the truncated file it left behind
                 restored.append(target)
-                _copy(os.path.join(entry, stored), target, lambda text: denormalize(text, name, filedLength))
+                _copy(os.path.join(entry, stored), target, lambda text: denormalize(text, name, filedLength), link=True)
         except NoRoom as error:
             runLog.info(f"Not restoring cache entry {entry} as {name}: {error}")
             for target in restored:
@@ -385,6 +429,7 @@ class OutputCache:
                     continue
                 stored = normalize(os.path.basename(path), name)
                 _copy(path, os.path.join(scratch, stored), lambda text: normalize(text, name))
+                os.chmod(os.path.join(scratch, stored), READ_ONLY)
                 digests[stored] = fileDigest(os.path.join(scratch, stored))
             manifest = {"outputs": digests, "stored": time.strftime("%Y-%m-%d %H:%M:%S"), **(metadata or {})}
             if name:
@@ -413,14 +458,35 @@ def _filedLength(manifest: dict) -> int | None:
     return None
 
 
+def seal(root: PathLike) -> int:
+    """Make the outputs of every entry in a cache read-only, so restores link them; return how many were changed."""
+    changed = 0
+    for shard in os.scandir(root):
+        if not shard.is_dir() or shard.name.startswith("."):
+            continue
+        for entry in os.scandir(shard.path):
+            if not os.path.exists(os.path.join(entry.path, MANIFEST_NAME)):
+                continue
+            for f in os.scandir(entry.path):
+                if f.is_file(follow_symlinks=False) and f.name != MANIFEST_NAME and f.stat().st_mode & 0o222:
+                    os.chmod(f.path, READ_ONLY)
+                    changed += 1
+    return changed
+
+
+def fromLocation(location: str) -> OutputCache | None:
+    """The cache of a location: its own directory, then read-only seeds, separated by ``os.pathsep``; or none."""
+    roots = [r for r in location.split(os.pathsep) if r]
+    return OutputCache(roots[0], seeds=roots[1:]) if roots else None
+
+
 def fromSettings(cs) -> OutputCache | None:
     """The cache a case uses: its ``outputCacheLocation``, else ``ARMI_OUTPUT_CACHE``, else none."""
-    root = cs["outputCacheLocation"] or os.environ.get(ENVIRONMENT_VARIABLE, "")
-    return OutputCache(root) if root else None
+    return fromLocation(cs["outputCacheLocation"] or os.environ.get(ENVIRONMENT_VARIABLE, ""))
 
 
 def main(argv: Sequence[str] | None = None):
-    """``python -m armi.utils.outputCache equate <cache> <executable> <same as>``."""
+    """``python -m armi.utils.outputCache equate <cache> <executable> <same as>``, or ``seal <cache>``."""
     import argparse
 
     parser = argparse.ArgumentParser(prog="python -m armi.utils.outputCache", description=__doc__.split("\n\n")[0])
@@ -429,7 +495,12 @@ def main(argv: Sequence[str] | None = None):
     equate.add_argument("cache", help="the cache directory")
     equate.add_argument("executable", help="the new executable")
     equate.add_argument("sameAs", help="the executable whose entries it may use")
+    sealing = commands.add_parser("seal", help="make every entry's outputs read-only, so restores link them")
+    sealing.add_argument("cache", help="the cache directory")
     args = parser.parse_args(argv)
+    if args.command == "seal":
+        print(f"{seal(args.cache)} outputs made read-only in {args.cache}")
+        return
     identity = OutputCache(args.cache).equate(args.executable, args.sameAs)
     print(f"{args.executable} uses the entries of code {identity[:12]}")
 

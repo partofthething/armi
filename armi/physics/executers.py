@@ -45,8 +45,9 @@ from armi import runLog
 from armi.context import MPI_RANK, getFastPath
 from armi.utils import progress
 
-#: Data files larger than this are symlinked into a run directory rather than copied: libraries are hundreds of MB.
-SYMLINK_ABOVE_BYTES = 10_000_000
+#: Data files larger than this are symlinked into a run directory rather than copied: libraries are hundreds of MB, and
+#: the databases a core run reads several MB each, one per corrected position.
+SYMLINK_ABOVE_BYTES = 1_000_000
 
 #: How many of a listing's last lines are searched for a code's success marker, and shown when a run fails.
 LISTING_TAIL = 40
