@@ -43,6 +43,14 @@ class LaunchCommand(EntryPoint):
         if not argv:
             self.parser.error("Give the command to launch after --")
         env = dict(item.split("=", 1) for item in self.args.env)
+        try:
+            self._launch(hosts, launches, argv, env)
+        except launches.Refused as refusal:
+            print(refusal)
+            return 1
+        return 0
+
+    def _launch(self, hosts, launches, argv, env):
         launches.launch(
             hosts.host(self.args.host),
             self.args.launchName,
@@ -58,7 +66,6 @@ class LaunchCommand(EntryPoint):
             diskPath=self.args.disk_path,
             minFreeGB=self.args.min_free,
         )
-        return 0
 
 
 class LaunchesCommand(EntryPoint):

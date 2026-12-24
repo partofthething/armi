@@ -51,6 +51,10 @@ LAUNCHER_FILE = "launcher.py"
 CODE_CACHE = os.environ.get("ARMI_CODE_CACHE") or os.path.join("~", ".cache", "armi", "code")
 
 
+class Refused(RuntimeError):
+    """A launch the host has no room for: what its disk check says."""
+
+
 class _Shell:
     """Commands and copies on a host, wherever it is."""
 
@@ -269,7 +273,7 @@ def _checkDisk(shell: _Shell, host: Host, directory: str, job: dict) -> None:
     )
     out = shell.run(command, capture=True, check=False).strip().splitlines()
     if not out or out[-1] != "rc=0":
-        raise RuntimeError(f"{job['name']} refused on {host.name}: {' '.join(out[:-1]) or 'the disk check failed'}")
+        raise Refused(f"{job['name']} refused on {host.name}: {' '.join(out[:-1]) or 'the disk check failed'}")
 
 
 def launches(host: Host) -> dict[str, dict]:
