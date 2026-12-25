@@ -89,6 +89,8 @@ class TestDiskCheck(unittest.TestCase):
     def test_tooLittleLeftIsRefused(self):
         with self.free(200):
             self.assertIn("below the 100 GB floor", launcher.diskCheck(self.td.name, 150, 100))
+        if not os.environ.get("ARMI_MIN_FREE_GB"):
+            self.assertEqual(launcher.MIN_FREE_GB, 50.0, "the default floor")
 
     def test_aZeroEstimateIsRefusedBelowTheFloor(self):
         with self.free(80):

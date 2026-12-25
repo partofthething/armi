@@ -52,7 +52,7 @@ POLL_SECONDS = float(os.environ.get("ARMI_LAUNCH_POLL_SECONDS") or 30)
 FINISHED = ("done", "failed", "stopped", "skipped", "refused")
 
 #: The least free disk a launch may leave, in GB, when its job does not say.
-MIN_FREE_GB = float(os.environ.get("ARMI_MIN_FREE_GB") or 100)
+MIN_FREE_GB = float(os.environ.get("ARMI_MIN_FREE_GB") or 50)
 
 #: Heartbeats between measurements of what a running launch has written (a walk of its directory).
 DISK_EVERY = 10
