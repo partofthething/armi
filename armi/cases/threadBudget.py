@@ -376,6 +376,11 @@ class ThreadBudget:
         finally:
             self.release(granted, label)
 
+    def explainWait(self, threads: int, label: str = "") -> None:
+        """Log and trace why a task that ``threads`` does not fit waits (for a caller that does not block here)."""
+        with self._lock:
+            self._waiting(label, threads)
+
     def _waiting(self, label: str, threads: int) -> None:
         budget = self._limit()
         runLog.info(

@@ -236,6 +236,17 @@ class TestRunGraph(unittest.TestCase):
         self.assertEqual(order[:2], [0, 1])
         self.assertEqual(set(order[2:]), {2, 3})
 
+    def test_aWaitIsTracedOnceWithItsReason(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "budget.jsonl")
+            budget = ThreadBudget(cores=2, adaptive=False, trace=path)
+            runGraph(3, [[]] * 3, lambda i: time.sleep(0.05) or True, bool, claims=[(budget, 2)] * 3)
+            with open(path) as f:
+                waits = [json.loads(line) for line in f if '"wait"' in line]
+        self.assertGreaterEqual(len(waits), 1)
+        self.assertLessEqual(len(waits), 2)  # one for each wait, not each pass
+        self.assertIn("more ready", waits[0]["label"])
+
     def test_waitsOnAndSkipsAsBefore(self):
         budget = ThreadBudget(cores=2, adaptive=False)
         outcomes = runGraph(3, [[], [0], [1]], lambda i: i != 0, bool, claims=[(budget, 1)] * 3, labels=["a", "b", "c"])

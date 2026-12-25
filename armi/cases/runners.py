@@ -1246,9 +1246,11 @@ def runGraph(
 
     budgets = {id(c[0]): c[0] for c in claims if c is not None}
     retry = min((b.sampleSeconds for b in budgets.values()), default=None)
+    waiting = False
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(count, maxWorkers or count))) as pool:
         while pending or running:
             held = progressed = False
+            refused = []
             for i in list(pending):
                 if any(finished[d] and not ok[d] for d in waitsOn[i]):
                     finished[i] = True
@@ -1258,9 +1260,16 @@ def runGraph(
                     running[pool.submit(run, i)] = i
                 else:
                     held = True
+                    if claims[i] is not None:
+                        refused.append(i)
                     continue
                 pending.remove(i)
                 progressed = True
+            if refused and not waiting:
+                # once a wait, not every pass: the first run held back says why
+                budget, threads = claims[refused[0]]
+                budget.explainWait(threads, f"{name(refused[0])} (and {len(refused) - 1} more ready)")
+            waiting = bool(refused)
             if not running:
                 if pending and not progressed and not held:
                     raise RuntimeError(f"Items {pending} wait on each other in a cycle")
