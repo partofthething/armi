@@ -16,6 +16,7 @@ _MARKS = {
     "stopped": "■",
     "timeout": "⧗",
     "skipped": "–",
+    "refused": "⊘",
 }
 
 
@@ -85,7 +86,7 @@ def _step(step: dict) -> str:
 
 
 def _counts(states: dict) -> str:
-    order = ("running", "waiting", "done", "ok", "cached", "failed", "lost", "stopped", "timeout", "skipped")
+    order = ("running", "waiting", "done", "ok", "cached", "failed", "lost", "stopped", "timeout", "skipped", "refused")
     return " ".join(f"{_MARKS.get(s, s)}{states[s]}" for s in order if states.get(s))
 
 
