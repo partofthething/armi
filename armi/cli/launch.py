@@ -27,6 +27,16 @@ class LaunchCommand(EntryPoint):
         )
         self.parser.add_argument("--no-freeze", action="store_true", help="Use the host's code, not frozen code.")
         self.parser.add_argument("--description", help="What the launch is for, shown by armi runs and the GUI.")
+        self.parser.add_argument(
+            "--disk", type=float, metavar="GB", help="The most the launch will write; refused if the host lacks room."
+        )
+        self.parser.add_argument("--disk-path", help="Where it writes, on the host (the working directory by default).")
+        self.parser.add_argument(
+            "--min-free",
+            type=float,
+            metavar="GB",
+            help="The least free disk it may leave (10 GB, or ARMI_MIN_FREE_GB, by default).",
+        )
         self.parser.add_argument("argv", nargs=argparse.REMAINDER, help="The command, after --.")
 
     def invoke(self):
@@ -36,6 +46,14 @@ class LaunchCommand(EntryPoint):
         if not argv:
             self.parser.error("Give the command to launch after --")
         env = dict(item.split("=", 1) for item in self.args.env)
+        try:
+            self._launch(hosts, launches, argv, env)
+        except launches.Refused as refusal:
+            print(refusal)
+            return 1
+        return 0
+
+    def _launch(self, hosts, launches, argv, env):
         launches.launch(
             hosts.host(self.args.host),
             self.args.launchName,
@@ -47,8 +65,10 @@ class LaunchCommand(EntryPoint):
             freezeCode=not self.args.no_freeze,
             repositories=self.args.repository,
             description=self.args.description,
+            diskGB=self.args.disk,
+            diskPath=self.args.disk_path,
+            minFreeGB=self.args.min_free,
         )
-        return 0
 
 
 class LaunchesCommand(EntryPoint):

@@ -48,6 +48,15 @@ class TestLocalLaunches(unittest.TestCase):
         self.assertIn("local", launch.log())
         self.assertIn(f"launch: {os.path.join(self.host.root, 'launches', 'a')}", launch.log())
 
+    def test_aLaunchWithoutRoomForItsEstimateIsRefusedBeforeItStarts(self):
+        with self.assertRaisesRegex(RuntimeError, "refused on local: disk:"):
+            self.launch("huge", "touch ran", diskGB=1e9)
+        self.assertFalse(os.path.exists(os.path.join(self.host.root, "launches", "huge", "ran")))
+
+    def test_aLaunchWithRoomForItsEstimateRuns(self):
+        launch = self.launch("small", "true", diskGB=0.001, minFreeGB=0)
+        self.assertEqual(_until(launch, ("done", "failed", "refused"))["state"], "done")
+
     def test_theLauncherRunsOnTheStandardLibraryAlone(self):
         """A copy of the launcher starts a launch without importing ARMI, so the host's ARMI cannot stop it."""
         script = (
