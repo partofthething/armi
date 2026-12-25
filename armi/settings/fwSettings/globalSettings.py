@@ -808,8 +808,8 @@ def defineSettings() -> list[setting.Setting]:
             label="Output Cache Free-Space Floor (GB)",
             description="The free space, in GB, that filing an entry in the output cache must leave on its file "
             "system. Entries used least recently are evicted to keep it; if that cannot, the entry is not filed. 0 "
-            "sets no floor. Unset uses the ARMI_OUTPUT_CACHE_MIN_FREE_GB environment variable, else the launch disk "
-            "guard's floor (ARMI_MIN_FREE_GB, 100 GB).",
+            "sets no floor. Unset uses the ARMI_OUTPUT_CACHE_MIN_FREE_GB environment variable, else 50 GB (independent "
+            "of the launch disk guard's ARMI_MIN_FREE_GB).",
             schema=vol.All(vol.Coerce(float), vol.Range(min=0.0)),
         ),
         setting.Setting(

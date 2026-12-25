@@ -47,11 +47,12 @@ running the code again. Nothing has to be named to be shared, and nothing is sha
 * **Bounded.** Filing an entry first makes room for it, removing (evicting) the entries used least recently, so that
   the cache stays within its cap (``outputCacheMaxGB``, else ``ARMI_OUTPUT_CACHE_MAX_GB``, else
   :py:data:`DEFAULT_MAX_GB`) and the filesystem keeps a floor of free space (``outputCacheMinFreeGB``, else
-  ``ARMI_OUTPUT_CACHE_MIN_FREE_GB``, else the launch disk guard's floor ``ARMI_MIN_FREE_GB``, 100 GB); zero turns
-  either off. If evicting cannot make the room, nothing is evicted and the entry is not filed: the run keeps its
-  outputs, and only the cache misses them. Restoring an entry counts as using it. Sizes are counted once per inode, in
-  the blocks the files take on disk, so an entry whose outputs are also hard-linked into run directories counts in
-  full against the cap but frees only what has no other link; the floor counts only what an eviction really frees.
+  ``ARMI_OUTPUT_CACHE_MIN_FREE_GB``, else :py:data:`DEFAULT_MIN_FREE_GB`, 50 GB, independent of the launch disk
+  guard's floor); zero turns either off. If evicting cannot make the room, nothing is evicted and the entry is not
+  filed: the run keeps its outputs, and only the cache misses them. Restoring an entry counts as using it. Sizes are
+  counted once per inode, in the blocks the files take on disk, so an entry whose outputs are also hard-linked into
+  run directories counts in full against the cap but frees only what has no other link; the floor counts only what
+  an eviction really frees.
   An entry being restored (here or by a process reading this cache as a seed) is never evicted, nor is an entry still
   being filed, and a cache only ever evicts from its own directory, never from its seeds. Every eviction is logged,
   with the entry's size and last use, in the cache's :py:data:`EVICTION_LOG_NAME`. The locks that keep in-use entries
@@ -103,7 +104,6 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 
 from armi import runLog
-from armi.utils import launcher
 
 try:
     import fcntl
@@ -137,8 +137,13 @@ DEFAULT_MAX_GB = 150.0
 MAX_GB_VARIABLE = "ARMI_OUTPUT_CACHE_MAX_GB"
 
 #: The environment variable setting the free space, in GB, that filing an entry must leave, for cases that do not set
-#: ``outputCacheMinFreeGB``; without it the launch disk guard's floor (``ARMI_MIN_FREE_GB``, 100 GB). 0 is none.
+#: ``outputCacheMinFreeGB``; without it :py:data:`DEFAULT_MIN_FREE_GB`. 0 is none.
 MIN_FREE_GB_VARIABLE = "ARMI_OUTPUT_CACHE_MIN_FREE_GB"
+
+#: The free space, in GB, filing an entry leaves when neither its settings nor :py:data:`MIN_FREE_GB_VARIABLE` say.
+#: Independent of the launch disk guard's floor (``ARMI_MIN_FREE_GB``), and below it: a run the guard let start may
+#: still file its outputs as the disk fills, until this much is left.
+DEFAULT_MIN_FREE_GB = 50.0
 
 #: The log, in a cache's root, of every entry evicted from it and every entry it could not make room for.
 EVICTION_LOG_NAME = "evictions.log"
@@ -263,10 +268,10 @@ def defaultMaxBytes() -> float:
 
 def defaultMinFreeBytes() -> float:
     """
-    The free space filing must leave when the case does not say: :py:data:`MIN_FREE_GB_VARIABLE`, else the disk
-    guard's floor (:py:data:`armi.utils.launcher.MIN_FREE_GB`).
+    The free space filing must leave when the case does not say: :py:data:`MIN_FREE_GB_VARIABLE`, else
+    :py:data:`DEFAULT_MIN_FREE_GB`.
     """
-    return _gigabytes(MIN_FREE_GB_VARIABLE, launcher.MIN_FREE_GB) * 1e9
+    return _gigabytes(MIN_FREE_GB_VARIABLE, DEFAULT_MIN_FREE_GB) * 1e9
 
 
 def _allocated(stat: os.stat_result) -> int:

@@ -23,7 +23,7 @@ import unittest
 from unittest import mock
 
 from armi import settings
-from armi.utils import launcher, outputCache
+from armi.utils import outputCache
 from armi.utils.directoryChangers import TemporaryDirectoryChanger
 from armi.utils.outputCache import NAME, OutputCache, denormalize, normalize
 
@@ -337,7 +337,11 @@ class TestOutputCache(unittest.TestCase):
         with mock.patch.dict(os.environ, {outputCache.MAX_GB_VARIABLE: "", outputCache.MIN_FREE_GB_VARIABLE: ""}):
             cache = outputCache.fromSettings(cs)
             self.assertEqual(cache.maxBytes, outputCache.DEFAULT_MAX_GB * 1e9)
-            self.assertEqual(cache.minFreeBytes, launcher.MIN_FREE_GB * 1e9, "the disk guard's floor")
+            self.assertEqual(cache.minFreeBytes, outputCache.DEFAULT_MIN_FREE_GB * 1e9)
+            self.assertEqual(outputCache.DEFAULT_MIN_FREE_GB, 50.0)
+        with mock.patch.dict(os.environ, {outputCache.MIN_FREE_GB_VARIABLE: "", "ARMI_MIN_FREE_GB": "300"}):
+            cache = outputCache.fromSettings(cs)
+            self.assertEqual(cache.minFreeBytes, 50e9, "not the launch disk guard's floor")
         with mock.patch.dict(os.environ, {outputCache.MAX_GB_VARIABLE: "20", outputCache.MIN_FREE_GB_VARIABLE: "5"}):
             cache = outputCache.fromSettings(cs)
             self.assertEqual((cache.maxBytes, cache.minFreeBytes), (20e9, 5e9))
