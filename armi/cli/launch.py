@@ -32,7 +32,7 @@ class LaunchCommand(EntryPoint):
         )
         self.parser.add_argument("--disk-path", help="Where it writes, on the host (the working directory by default).")
         self.parser.add_argument(
-            "--min-free", type=float, metavar="GB", help="The least free disk it may leave (100 GB by default)."
+            "--min-free", type=float, metavar="GB", help="The least free disk it may leave (50 GB by default)."
         )
         self.parser.add_argument("argv", nargs=argparse.REMAINDER, help="The command, after --.")
 

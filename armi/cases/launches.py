@@ -190,7 +190,7 @@ def launch(
         Where it writes (absolute on the host, ``~/`` allowed): the filesystem checked, and the directory whose growth
         is what it has written. The working directory by default.
     minFreeGB : float, optional
-        The least free disk it may leave (:py:data:`armi.utils.launcher.MIN_FREE_GB`, 100 GB, by default).
+        The least free disk it may leave (:py:data:`armi.utils.launcher.MIN_FREE_GB`, 50 GB, by default).
     """
     existing = Launch(host, name)
     state = existing.status()["state"]

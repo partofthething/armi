@@ -141,8 +141,8 @@ MAX_GB_VARIABLE = "ARMI_OUTPUT_CACHE_MAX_GB"
 MIN_FREE_GB_VARIABLE = "ARMI_OUTPUT_CACHE_MIN_FREE_GB"
 
 #: The free space, in GB, filing an entry leaves when neither its settings nor :py:data:`MIN_FREE_GB_VARIABLE` say.
-#: Independent of the launch disk guard's floor (``ARMI_MIN_FREE_GB``), and below it: a run the guard let start may
-#: still file its outputs as the disk fills, until this much is left.
+#: The same as the launch disk guard's default floor (``ARMI_MIN_FREE_GB``) but set apart from it, so that changing
+#: the floor launches must leave does not change what a running run's cache keeps.
 DEFAULT_MIN_FREE_GB = 50.0
 
 #: The log, in a cache's root, of every entry evicted from it and every entry it could not make room for.
