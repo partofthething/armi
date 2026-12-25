@@ -207,6 +207,10 @@ def _copy(source: PathLike, destination: PathLike, transform: Callable[[str], st
     With ``link``, a file that ``transform`` leaves as it is (a binary one, or text it does not change) is hard-linked
     instead where it can be (the same filesystem, and the source read-only, so the link cannot be written through).
     """
+    # a file already there (an earlier restore's, perhaps a read-only link) is replaced, not written into: writing
+    # into a read-only link fails, and the failed restore would then remove the file the earlier one left
+    if os.path.lexists(destination):
+        os.remove(destination)
     text = _text(source)
     if text is not None:
         new = transform(text)

@@ -250,6 +250,19 @@ class TestOutputCache(unittest.TestCase):
         with self.assertRaises(PermissionError):
             write(restored["flux.txt"], "written through")
 
+    def test_aRestoreReplacesAReadOnlyLinkLeftByAnEarlierOne(self):
+        # a state solved again in the same directory (a second pass of an iteration) restores over the links the
+        # first restore left; writing into them fails, and a failed restore would remove them
+        first = self.cache.key(self.code, [write("a/p24.inp", "deck 1")], name="p24")
+        self.cache.store(first, [write("a/flux.txt", "pass 1\n")], name="p24")
+        second = self.cache.key(self.code, [write("a/p24.inp", "deck 2")], name="p24")
+        self.cache.store(second, [write("a/flux.txt", "pass 2\n")], name="p24")
+        self.cache.retrieve(first, "b", name="p24")
+        (restored,) = self.cache.retrieve(second, "b", name="p24")
+        with open(restored) as f:
+            self.assertEqual(f.read(), "pass 2\n")
+        self.assertTrue(os.path.samefile(restored, os.path.join(self.cache.entry(second), "flux.txt")))
+
     def test_aWritableEntryIsCopiedNotLinked(self):
         key = self.cache.key(self.code, [write("a/p24.inp", "deck")], name="p24")
         self.cache.store(key, [write("a/flux.txt", "no name in here\n")], name="p24")
