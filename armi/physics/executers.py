@@ -415,40 +415,69 @@ def runAll(
     maxWorkers: int | None = None,
     after: Sequence[Sequence[int]] | None = None,
     runner=None,
+    onSuccess: Callable[[int, "RunResult"], None] | None = None,
 ) -> list:
     """
-    Run many code runs at once, ``maxWorkers`` at a time, and return their results in order.
+    Run many code runs at once, as their threads fit in the machine's thread budget, and return their results in order.
 
     Codes are rarely threaded well enough to use a machine on one input, so running many inputs side by side is the
-    efficient use of it.
+    efficient use of it. Each run holds its ``threads`` of its runner's budget while it runs (on this machine,
+    :py:func:`armi.cases.threadBudget.hostBudget`, which every stage of the process shares, so stages that overlap
+    share the machine); of the runs ready to start, the first in order that fits goes first.
 
     Parameters
     ----------
+    maxWorkers : int, optional
+        The most runs at once, whatever the budget. A runner without a budget (a remote one) runs its own
+        ``maxWorkers`` at once.
     after : list of lists of int, optional
         For each run, the positions of runs it must follow (a branch calculation after the reference it restarts from,
         say). It starts once they have all succeeded and is skipped, with ``None`` as its result, if any did not.
     runner : armi.cases.runners.SuiteRunner, optional
-        Where the runs that do not name a runner of their own go. Its ``maxWorkers`` is how many run at once when
-        ``maxWorkers`` is not given.
+        Where the runs that do not name a runner of their own go; this machine if not given.
+    onSuccess : callable, optional
+        ``onSuccess(i, result)`` is called as soon as run ``i`` succeeds, in its own worker, holding its threads,
+        before any run waiting on it starts: work that needs only that run's outputs (checking them, say) then
+        overlaps the runs still going. What it raises is raised from here.
     """
+    from armi.cases import threadBudget
     from armi.cases.runners import runGraph
 
     if not runs:
         return []
-    workers = maxWorkers or (runner.maxWorkers if runner else None)
-    workers = min(len(runs), workers or os.cpu_count() or 1)
-    runLog.info(f"Launching {len(runs)} code runs, {workers} at a time")
+    claims, capped = [], []
     for run in runs:
         run.runner = run.runner or runner
+        budget = run.runner.budget if run.runner else threadBudget.hostBudget()
+        claims.append(None if budget is None else (budget, run.threads))
+        if budget is None:
+            capped.append(run.runner.maxWorkers)
+    workers = maxWorkers or (min(capped) if capped else None)
+    budgets = {id(c[0]): c[0] for c in claims if c is not None}
+    runLog.info(
+        f"Launching {len(runs)} code runs"
+        + (f", at most {workers} at a time" if workers else "")
+        + "".join(f", as their threads fit in {b!r} ({b.limit()} now)" for b in budgets.values())
+    )
+    for run in runs:
         run.record(
             state="waiting", queued=progress.now(), started=None, finished=None, done=None, total=None, returnCode=None
         )
+
+    def execute(i):
+        result = runs[i].run()
+        if onSuccess is not None and result.succeeded:
+            onSuccess(i, result)
+        return result
+
     return runGraph(
         len(runs),
         after or [[] for _ in runs],
-        lambda i: runs[i].run(),
+        execute,
         lambda result: result.succeeded,
         workers,
+        claims=claims,
+        labels=[run.stem for run in runs],
     )
 
 

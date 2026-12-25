@@ -63,3 +63,8 @@ def bootstrapArmiTestEnv():
     # ``$ARMITESTBASE`` in them or opening input files use the variable in an `!include` tag. Thus we provide it here.
     root = os.path.join(TESTING_ROOT, "reactors", "sodiumHexReactor")
     os.environ["ARMITESTBASE"] = root
+
+    # Commands started in tests must not wait on the test machine's load: a fixed budget, larger than any test needs.
+    from armi.cases import threadBudget
+
+    threadBudget.setHostBudget(threadBudget.ThreadBudget(adaptive=False, cores=256))

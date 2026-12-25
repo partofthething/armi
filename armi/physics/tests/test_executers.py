@@ -188,6 +188,27 @@ class TestRunAll(CodeTestCase):
         self.assertIs(runs[0].runner, runner)
         self.assertIs(runs[1].runner, own)
 
+    def test_runsHoldTheirThreadsOfTheBudget(self):
+        """Runs start as their threads fit; ``onSuccess`` follows each success before what waits on it starts."""
+        from armi.cases.runners import LocalRunner
+        from armi.cases.threadBudget import ThreadBudget
+
+        budget = ThreadBudget(cores=4, adaptive=False)
+        runner = LocalRunner(budget=budget)
+        runs = [self.codeRun(d, d) for d in "abc"]
+        runs[0].threads = runs[1].threads = 3
+        seen = []
+
+        def check(i, result):
+            seen.append((i, budget.inUse, os.path.exists(runs[2].listingPath)))
+
+        results = executers.runAll(runs, after=[[], [], [0]], runner=runner, onSuccess=check)
+        self.assertTrue(all(r.succeeded for r in results))
+        self.assertEqual(budget.inUse, 0)
+        first = dict((i, (held, later)) for i, held, later in seen)
+        self.assertEqual(first[0], (3, False))  # a, alone in 4 threads (b's 3 more do not fit); c not yet started
+        self.assertEqual(sorted(first), [0, 1, 2])
+
 
 class TestCachedRuns(CodeTestCase):
     """Code runs through an output cache: restored, shared under another name, never a failure."""
