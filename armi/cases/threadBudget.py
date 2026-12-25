@@ -229,6 +229,7 @@ class ThreadBudget:
         self._last = None
         self._logged = None
         self._lock = threading.Condition()
+        self._watcher = None
 
     def __repr__(self):
         kind = "adaptive" if self.adaptive else "fixed"
@@ -376,6 +377,11 @@ class ThreadBudget:
         finally:
             self.release(granted, label)
 
+    def _watch(self) -> None:
+        while self.trace:
+            time.sleep(self.sampleSeconds)
+            self.limit()
+
     def explainWait(self, threads: int, label: str = "") -> None:
         """Log and trace why a task that ``threads`` does not fit waits (for a caller that does not block here)."""
         with self._lock:
@@ -391,6 +397,10 @@ class ThreadBudget:
     def _record(self, event: str, label: str = "", threads: int = 0) -> None:
         if not self.trace:
             return
+        if self.adaptive and self._watcher is None:
+            # a traced budget is sampled every few seconds even while nothing starts (a long pool of fits, say)
+            self._watcher = threading.Thread(target=self._watch, name="thread-budget-trace", daemon=True)
+            self._watcher.start()
         entry = {"t": round(time.time(), 2), "event": event, "inUse": self.inUse}
         if label:
             entry["label"] = label
