@@ -44,10 +44,24 @@ running the code again. Nothing has to be named to be shared, and nothing is sha
 
       python -m armi.utils.outputCache equate <cache> <new executable> <executable it computes the same as>
 
-* **Bounded if asked.** :py:meth:`OutputCache.prune` removes the entries used least recently until the cache fits a
-  size; restoring an entry counts as using it. From a shell::
+* **Bounded.** Filing an entry first makes room for it, removing (evicting) the entries used least recently, so that
+  the cache stays within its cap (``outputCacheMaxGB``, else ``ARMI_OUTPUT_CACHE_MAX_GB``, else
+  :py:data:`DEFAULT_MAX_GB`) and the filesystem keeps a floor of free space (``outputCacheMinFreeGB``, else
+  ``ARMI_OUTPUT_CACHE_MIN_FREE_GB``, else :py:data:`DEFAULT_MIN_FREE_GB`, 50 GB, independent of the launch disk
+  guard's floor); zero turns either off. If evicting cannot make the room, nothing is evicted and the entry is not
+  filed: the run keeps its outputs, and only the cache misses them. Restoring an entry counts as using it. Sizes are
+  counted once per inode, in the blocks the files take on disk, so an entry whose outputs are also hard-linked into
+  run directories counts in full against the cap but frees only what has no other link; the floor counts only what
+  an eviction really frees.
+  An entry being restored (here or by a process reading this cache as a seed) is never evicted, nor is an entry still
+  being filed, and a cache only ever evicts from its own directory, never from its seeds. Every eviction is logged,
+  with the entry's size and last use, in the cache's :py:data:`EVICTION_LOG_NAME`. The locks that keep in-use entries
+  are ``flock`` locks, which hold between the processes of one machine (and on file systems that pass them on);
+  without ``fcntl`` (on Windows) only this process's own restores are known. :py:meth:`OutputCache.prune` evicts down
+  to a size on demand. From a shell::
 
       python -m armi.utils.outputCache prune <cache> <gigabytes>
+      python -m armi.utils.outputCache size <cache>
 
 * **Seeds are read, never written.** A cache can be given read-only seed caches (another run's, a frozen study's):
   an entry not in the cache itself is looked for in them, in order, and restored from there; what the cache files goes
@@ -75,19 +89,26 @@ Use::
 """
 
 import contextlib
+import dataclasses
 import functools
 import hashlib
 import json
 import os
 import re
 import shutil
+import stat as statModule
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 
 from armi import runLog
+
+try:
+    import fcntl
+except ImportError:  # not POSIX: no locks between processes
+    fcntl = None
 
 PathLike = str | Path
 
@@ -109,9 +130,38 @@ ENVIRONMENT_VARIABLE = "ARMI_OUTPUT_CACHE"
 #: The permissions of a filed output: read-only, so a hard link restored from it cannot be written through.
 READ_ONLY = 0o444
 
+#: The most a cache holds, in GB, when neither its settings nor :py:data:`MAX_GB_VARIABLE` say.
+DEFAULT_MAX_GB = 150.0
+
+#: The environment variable setting a cache's cap in GB, for cases that do not set ``outputCacheMaxGB``; 0 is none.
+MAX_GB_VARIABLE = "ARMI_OUTPUT_CACHE_MAX_GB"
+
+#: The environment variable setting the free space, in GB, that filing an entry must leave, for cases that do not set
+#: ``outputCacheMinFreeGB``; without it :py:data:`DEFAULT_MIN_FREE_GB`. 0 is none.
+MIN_FREE_GB_VARIABLE = "ARMI_OUTPUT_CACHE_MIN_FREE_GB"
+
+#: The free space, in GB, filing an entry leaves when neither its settings nor :py:data:`MIN_FREE_GB_VARIABLE` say.
+#: Independent of the launch disk guard's floor (``ARMI_MIN_FREE_GB``), and below it: a run the guard let start may
+#: still file its outputs as the disk fills, until this much is left.
+DEFAULT_MIN_FREE_GB = 50.0
+
+#: The log, in a cache's root, of every entry evicted from it and every entry it could not make room for.
+EVICTION_LOG_NAME = "evictions.log"
+
+#: The lock file, in a cache's root, held while room is made, so two processes do not evict for one space.
+LOCK_NAME = ".lock"
+
+#: Seconds a cache's measured size, plus what this process has filed since, is taken for its size before the cache is
+#: measured again. Measuring walks every entry; a cache close to its cap is measured afresh before anything is evicted.
+SIZE_TRUSTED_SECONDS = 30.0
+
 # One lock per (cache root, key) for the runs being made in this process; see OutputCache.making.
 _making: dict[tuple[str, str], threading.Lock] = {}
 _makingGuard = threading.Lock()
+
+# The threads of this process making room in a cache take turns (flock locks are per open file, so they would too, but
+# this keeps them from each opening the lock file at once).
+_roomGuard = threading.Lock()
 
 
 @functools.cache
@@ -205,6 +255,90 @@ def _text(path: PathLike) -> str | None:
         return None
 
 
+def _gigabytes(variable: str, default: float) -> float:
+    """An environment variable's number of GB, or ``default`` when it is unset or empty."""
+    value = os.environ.get(variable)
+    return float(value) if value else default
+
+
+def defaultMaxBytes() -> float:
+    """A cache's cap in bytes when its case sets none: :py:data:`MAX_GB_VARIABLE`, else :py:data:`DEFAULT_MAX_GB`."""
+    return _gigabytes(MAX_GB_VARIABLE, DEFAULT_MAX_GB) * 1e9
+
+
+def defaultMinFreeBytes() -> float:
+    """
+    The free space filing must leave when the case does not say: :py:data:`MIN_FREE_GB_VARIABLE`, else
+    :py:data:`DEFAULT_MIN_FREE_GB`.
+    """
+    return _gigabytes(MIN_FREE_GB_VARIABLE, DEFAULT_MIN_FREE_GB) * 1e9
+
+
+def _allocated(stat: os.stat_result) -> int:
+    """The bytes a file takes on disk: its blocks where the platform reports them, else its length."""
+    blocks = getattr(stat, "st_blocks", None)
+    return stat.st_size if blocks is None else blocks * 512
+
+
+def _footprint(paths: Sequence[str]) -> tuple[int, int]:
+    """
+    What files take on disk, counting each inode once, and what removing them all would free: the inodes that have no
+    link but these.
+    """
+    links: dict[tuple[int, int], list] = {}
+    for path in paths:
+        try:
+            stat = os.lstat(path)
+        except OSError:
+            continue
+        if statModule.S_ISREG(stat.st_mode):
+            links.setdefault((stat.st_dev, stat.st_ino), [stat, 0])[1] += 1
+    size = sum(_allocated(stat) for stat, _ in links.values())
+    freed = sum(_allocated(stat) for stat, seen in links.values() if stat.st_nlink <= seen)
+    return size, freed
+
+
+@dataclasses.dataclass
+class _Entry:
+    """A complete entry of a cache's own directory, as room is made."""
+
+    path: str
+    used: float  # when it was last filed or restored (its manifest's mtime)
+    size: int  # bytes on disk, once per inode
+    freed: int  # bytes that removing it would free: its inodes with no link outside it
+    files: list[str]
+
+
+@contextlib.contextmanager
+def _lockedEntry(entry: str, exclusive: bool) -> Iterator[int | None]:
+    """
+    Lock an entry through its manifest: shared while it is restored, exclusive to evict it.
+
+    Yields the open manifest's descriptor, or None if the entry is gone (renamed away or removed) or, for an exclusive
+    lock, held by another restore. A shared lock waits for an eviction under way, then finds the entry gone.
+    """
+    manifest = os.path.join(entry, MANIFEST_NAME)
+    try:
+        fd = os.open(manifest, os.O_RDONLY)
+    except OSError:
+        yield None
+        return
+    try:
+        if fcntl is not None:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB if exclusive else fcntl.LOCK_SH)
+            except OSError:
+                yield None
+                return
+        try:
+            same = os.path.samestat(os.fstat(fd), os.stat(manifest))
+        except OSError:
+            same = False
+        yield fd if same else None
+    finally:
+        os.close(fd)
+
+
 def _copy(source: PathLike, destination: PathLike, transform: Callable[[str], str], link: bool = False) -> None:
     """
     Copy a file, passing its text through ``transform`` if it is text; anything else is copied as it is.
@@ -212,6 +346,10 @@ def _copy(source: PathLike, destination: PathLike, transform: Callable[[str], st
     With ``link``, a file that ``transform`` leaves as it is (a binary one, or text it does not change) is hard-linked
     instead where it can be (the same filesystem, and the source read-only, so the link cannot be written through).
     """
+    # a file already there (an earlier restore's, perhaps a read-only link) is replaced, not written into: writing
+    # into a read-only link fails, and the failed restore would then remove the file the earlier one left
+    if os.path.lexists(destination):
+        os.remove(destination)
     text = _text(source)
     if text is not None:
         new = transform(text)
@@ -233,11 +371,32 @@ class OutputCache:
     Each entry is a directory named by its key, under a subdirectory of the key's first two characters, holding the
     output files (with the run's name taken out of their names and their text) and the manifest. ``seeds`` are caches
     read when an entry is not in this one, and never written.
+
+    Parameters
+    ----------
+    root : path
+        The cache's own directory, where it files and evicts.
+    seeds : sequence of paths
+        Caches read, in order, when an entry is not in ``root``; never written or evicted from.
+    maxBytes : float, optional
+        The most the cache holds, in bytes on disk; 0 for no cap. :py:func:`defaultMaxBytes` if not given.
+    minFreeBytes : float, optional
+        The free space, in bytes, that filing an entry must leave on the cache's filesystem; 0 for no floor.
+        :py:func:`defaultMinFreeBytes` if not given.
     """
 
-    def __init__(self, root: PathLike, seeds: Sequence[PathLike] = ()):
+    def __init__(
+        self,
+        root: PathLike,
+        seeds: Sequence[PathLike] = (),
+        maxBytes: float | None = None,
+        minFreeBytes: float | None = None,
+    ):
         self.root = os.path.abspath(root)
         self.seeds = [os.path.abspath(s) for s in seeds if os.path.abspath(s) != os.path.abspath(root)]
+        self.maxBytes = defaultMaxBytes() if maxBytes is None else float(maxBytes)
+        self.minFreeBytes = defaultMinFreeBytes() if minFreeBytes is None else float(minFreeBytes)
+        self._measured: tuple[float, float] | None = None  # (when, bytes): the last measured size, with filings since
 
     def __repr__(self):
         return f"<OutputCache {self.root}" + (f" seeded from {', '.join(self.seeds)}>" if self.seeds else ">")
@@ -371,6 +530,16 @@ class OutputCache:
         entry, manifest = found
         seeded = not entry.startswith(self.root + os.sep)
 
+        # held shared from the check to the last copy, so no eviction (here, or by the seed's owner) takes it meanwhile
+        with _lockedEntry(entry, exclusive=False) as held:
+            if held is None:  # evicted since it was found
+                return None
+            return self._restore(entry, manifest, seeded, destination, name)
+
+    def _restore(
+        self, entry: str, manifest: dict, seeded: bool, destination: PathLike, name: str | None
+    ) -> list | None:
+        """:py:meth:`retrieve`'s check and copy of an entry it holds locked."""
         # check every stored output before touching the destination: only a problem with the entry
         # itself (a file missing or not matching its digest) means it is damaged and should be removed
         try:
@@ -424,11 +593,15 @@ class OutputCache:
         """
         File a run's ``outputs`` under ``key``. Outputs that do not exist are skipped, so the list may be greedy.
 
-        An entry already there is kept: whoever filed it ran the same calculation.
+        An entry already there is kept: whoever filed it ran the same calculation. Room is made first
+        (:py:meth:`makeRoom`); if there cannot be, the outputs are not filed.
         """
         if self.manifest(key) is not None:
             return
         entry = self.entry(key)
+        incoming, _ = _footprint([str(p) for p in outputs])
+        if not self.makeRoom(incoming, f"{key[:2]}/{key}"):
+            return
         os.makedirs(os.path.dirname(entry), exist_ok=True)
         scratch = tempfile.mkdtemp(prefix=".incoming-", dir=os.path.dirname(entry))
         try:
@@ -454,8 +627,8 @@ class OutputCache:
             # Another process filed the same run first; theirs is as good as this one.
             shutil.rmtree(scratch, ignore_errors=True)
 
-    def entries(self) -> list[tuple[str, float, int]]:
-        """Every complete entry: its directory, when it was last filed or restored, and its size in bytes."""
+    def _scan(self) -> list[_Entry]:
+        """The complete entries of the cache's own directory, used least recently first."""
         found = []
         if not os.path.isdir(self.root):
             return found
@@ -463,28 +636,140 @@ class OutputCache:
             if not shard.is_dir() or shard.name.startswith("."):
                 continue
             for entry in os.scandir(shard.path):
+                # an entry still being filed (.incoming-) or being evicted (.evicting-) is not one
+                if entry.name.startswith("."):
+                    continue
                 try:
                     used = os.stat(os.path.join(entry.path, MANIFEST_NAME)).st_mtime
-                    size = sum(f.stat().st_size for f in os.scandir(entry.path) if f.is_file())
+                    files = [f.path for f in os.scandir(entry.path)]
                 except OSError:  # not an entry, or one being filed or removed
                     continue
-                found.append((entry.path, used, size))
-        return found
+                found.append(_Entry(entry.path, used, *_footprint(files), files))
+        return sorted(found, key=lambda e: e.used)
+
+    def entries(self) -> list[tuple[str, float, int]]:
+        """
+        Every complete entry of the cache's own directory: its directory, when it was last filed or restored, and its
+        size in bytes on disk, counting each inode once.
+        """
+        return [(e.path, e.used, e.size) for e in self._scan()]
+
+    def size(self) -> tuple[int, int]:
+        """
+        The bytes on disk the cache's own entries take, each inode counted once, and the part of that removing them all
+        would free (the rest is hard-linked from elsewhere, restored into run directories).
+        """
+        return _footprint([path for entry in self._scan() for path in entry.files])
+
+    def _size(self, fresh: bool) -> float:
+        """The cache's size on disk: measured now if ``fresh`` or not lately, else as measured plus filings since."""
+        if fresh or self._measured is None or time.monotonic() - self._measured[0] > SIZE_TRUSTED_SECONDS:
+            self._measured = (time.monotonic(), float(self.size()[0]))
+        return self._measured[1]
+
+    @contextlib.contextmanager
+    def _roomLock(self) -> Iterator[None]:
+        """Held while room is made: one process at a time decides what to evict, in this cache and on others."""
+        os.makedirs(self.root, exist_ok=True)
+        with _roomGuard:
+            fd = os.open(os.path.join(self.root, LOCK_NAME), os.O_RDWR | os.O_CREAT, 0o666)
+            try:
+                if fcntl is not None:
+                    fcntl.flock(fd, fcntl.LOCK_EX)
+                yield
+            finally:
+                os.close(fd)
+
+    def _log(self, line: str) -> None:
+        """Append a line to the cache's eviction log."""
+        with contextlib.suppress(OSError), open(os.path.join(self.root, EVICTION_LOG_NAME), "a") as f:
+            f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {line}\n")
+
+    def _evict(self, entry: _Entry, why: str) -> None:
+        """
+        Remove an entry, which the caller holds locked exclusively, and log it. It is renamed out of its place first,
+        so a restore waiting for it, or starting, finds it gone, never half removed.
+        """
+        trash = os.path.join(os.path.dirname(entry.path), f".evicting-{os.path.basename(entry.path)}-{os.getpid()}")
+        try:
+            os.rename(entry.path, trash)
+        except OSError:  # gone already
+            return
+        shutil.rmtree(trash, ignore_errors=True)
+        relative = os.path.relpath(entry.path, self.root)
+        used = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(entry.used))
+        self._log(f"evicted {relative} size {entry.size} B freed {entry.freed} B last used {used} ({why})")
+        runLog.extra(f"{self}: evicted {relative} ({entry.size / 1e6:.0f} MB, last used {used}; {why})")
+
+    def makeRoom(self, incoming: int, label: str = "an entry") -> bool:
+        """
+        Make room to file ``incoming`` bytes: evict the entries used least recently, as needed, so that the cache with
+        them stays within :py:attr:`maxBytes` and the filesystem keeps :py:attr:`minFreeBytes` free. Entries in use
+        are passed over. Returns whether there is room; if there is not, nothing is evicted and the refusal is logged.
+
+        The cap counts an entry's size on disk; the floor only what evicting it frees (not what is also linked from a
+        run directory). Two entries filed at once from different processes may each see the same room, so the cap can
+        be passed by what is filed in the meantime.
+        """
+        if not self.maxBytes and not self.minFreeBytes:
+            return True
+        with self._roomLock():
+            over = self._size(fresh=False) + incoming - self.maxBytes if self.maxBytes else 0.0
+            if over > 0:
+                over = self._size(fresh=True) + incoming - self.maxBytes
+            short = self.minFreeBytes + incoming - shutil.disk_usage(self.root).free if self.minFreeBytes else 0.0
+            if over <= 0 and short <= 0:
+                self._measured = (self._measured[0], self._measured[1] + incoming) if self._measured else None
+                return True
+            reasons = [
+                f"cap {self.maxBytes / 1e9:g} GB" if over > 0 else "",
+                f"floor {self.minFreeBytes / 1e9:g} GB free" if short > 0 else "",
+            ]
+            why = f"room for {label}, {incoming} B, under the " + " and the ".join(r for r in reasons if r)
+            refusal = (
+                f"not filed {label}, {incoming} B: no room under the cap {self.maxBytes / 1e9:g} GB and the floor "
+                f"{self.minFreeBytes / 1e9:g} GB free ({max(over, 0) / 1e9:.2f} GB over the cap, "
+                f"{max(short, 0) / 1e9:.2f} GB short of the floor before evicting the entries not in use)"
+            )
+            if not (self.maxBytes and incoming > self.maxBytes):
+                with contextlib.ExitStack() as held:
+                    chosen = []
+                    for entry in self._scan():
+                        if over <= 0 and short <= 0:
+                            break
+                        if not ((over > 0 and entry.size) or (short > 0 and entry.freed)):
+                            continue  # evicting it would not help
+                        if held.enter_context(_lockedEntry(entry.path, exclusive=True)) is None:
+                            continue  # being restored, or gone
+                        chosen.append(entry)
+                        over -= entry.size
+                        short -= entry.freed
+                    if over <= 0 and short <= 0:
+                        for entry in chosen:
+                            self._evict(entry, why)
+                        self._measured = None
+                        return True
+            self._log(refusal)
+            runLog.warning(f"{self}: {refusal}")
+            return False
 
     def prune(self, maxBytes: float) -> int:
         """
-        Remove the entries used least recently until the cache holds at most ``maxBytes``; return the bytes removed.
-
-        An entry another process is restoring as it goes is no harm: that restore fails, as a miss, and runs the code.
+        Evict the entries used least recently until the cache holds at most ``maxBytes`` on disk; return the bytes
+        evicted. Entries in use are kept, so the cache may stay above ``maxBytes``.
         """
-        entries = sorted(self.entries(), key=lambda e: e[1])
-        total = sum(size for _, _, size in entries)
-        removed = 0
-        for path, _used, size in entries:
-            if total - removed <= maxBytes:
-                break
-            shutil.rmtree(path, ignore_errors=True)
-            removed += size
+        with self._roomLock():
+            total = self.size()[0]
+            removed = 0
+            for entry in self._scan():
+                if total - removed <= maxBytes:
+                    break
+                with _lockedEntry(entry.path, exclusive=True) as fd:
+                    if fd is None:
+                        continue
+                    self._evict(entry, f"prune to {maxBytes / 1e9:g} GB")
+                    removed += entry.size
+            self._measured = None
         if removed:
             runLog.info(f"{self}: removed {removed / 1e6:.0f} MB of the entries used least recently")
         return removed
@@ -518,20 +803,39 @@ def seal(root: PathLike) -> int:
     return changed
 
 
-def fromLocation(location: str) -> OutputCache | None:
-    """The cache of a location: its own directory, then read-only seeds, separated by ``os.pathsep``; or none."""
+def fromLocation(location: str, maxGB: float | None = None, minFreeGB: float | None = None) -> OutputCache | None:
+    """
+    The cache of a location: its own directory, then read-only seeds, separated by ``os.pathsep``; or none. ``maxGB``
+    and ``minFreeGB`` are its cap and floor (:py:class:`OutputCache`), the defaults if not given.
+    """
     roots = [r for r in location.split(os.pathsep) if r]
-    return OutputCache(roots[0], seeds=roots[1:]) if roots else None
+    if not roots:
+        return None
+    return OutputCache(
+        roots[0],
+        seeds=roots[1:],
+        maxBytes=None if maxGB is None else maxGB * 1e9,
+        minFreeBytes=None if minFreeGB is None else minFreeGB * 1e9,
+    )
 
 
 def fromSettings(cs) -> OutputCache | None:
-    """The cache a case uses: its ``outputCacheLocation``, else ``ARMI_OUTPUT_CACHE``, else none."""
-    return fromLocation(cs["outputCacheLocation"] or os.environ.get(ENVIRONMENT_VARIABLE, ""))
+    """
+    The cache a case uses: its ``outputCacheLocation``, else ``ARMI_OUTPUT_CACHE``, else none; with the cap
+    ``outputCacheMaxGB`` and the floor ``outputCacheMinFreeGB`` where the case sets them.
+    """
+    return fromLocation(
+        cs["outputCacheLocation"] or os.environ.get(ENVIRONMENT_VARIABLE, ""),
+        maxGB=cs["outputCacheMaxGB"],
+        minFreeGB=cs["outputCacheMinFreeGB"],
+    )
 
 
 def main(argv: Sequence[str] | None = None):
-    """``python -m armi.utils.outputCache equate <cache> <executable> <same as>``, ``prune <cache> <gigabytes>`` or
-    ``seal <cache>``."""
+    """
+    ``python -m armi.utils.outputCache equate <cache> <executable> <same as>``, ``prune <cache> <gigabytes>``,
+    ``size <cache>`` or ``seal <cache>``.
+    """
     import argparse
 
     parser = argparse.ArgumentParser(prog="python -m armi.utils.outputCache", description=__doc__.split("\n\n")[0])
@@ -543,11 +847,17 @@ def main(argv: Sequence[str] | None = None):
     prune = commands.add_parser("prune", help="remove the entries used least recently until the cache fits a size")
     prune.add_argument("cache", help="the cache directory")
     prune.add_argument("gigabytes", type=float, help="the most the cache may hold")
+    sizing = commands.add_parser("size", help="the bytes on disk a cache takes, once per inode, and what it would free")
+    sizing.add_argument("cache", help="the cache directory")
     sealing = commands.add_parser("seal", help="make every entry's outputs read-only, so restores link them")
     sealing.add_argument("cache", help="the cache directory")
     args = parser.parse_args(argv)
     if args.command == "seal":
         print(f"{seal(args.cache)} outputs made read-only in {args.cache}")
+        return
+    if args.command == "size":
+        size, freed = OutputCache(args.cache).size()
+        print(f"{args.cache}: {size / 1e9:.2f} GB on disk, {freed / 1e9:.2f} GB not linked from elsewhere")
         return
     if args.command == "prune":
         removed = OutputCache(args.cache).prune(args.gigabytes * 1e9)

@@ -16,6 +16,9 @@
 
 import json
 import os
+import shutil
+import subprocess
+import sys
 import unittest
 from unittest import mock
 
@@ -36,6 +39,10 @@ class TestOutputCache(unittest.TestCase):
     def setUp(self):
         self.td = TemporaryDirectoryChanger()
         self.td.__enter__()
+        # these tests are not about the free-space floor, which a small test disk would be under
+        self.environment = mock.patch.dict(os.environ, {outputCache.MIN_FREE_GB_VARIABLE: "0"})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
         self.cache = OutputCache("cache")
         self.code = write("code.exe", "a stand-in executable")
         self.library = write("library.dat", "cross sections")
@@ -266,6 +273,19 @@ class TestOutputCache(unittest.TestCase):
         with self.assertRaises(PermissionError):
             write(restored["flux.txt"], "written through")
 
+    def test_aRestoreReplacesAReadOnlyLinkLeftByAnEarlierOne(self):
+        # a state solved again in the same directory (a second pass of an iteration) restores over the links the
+        # first restore left; writing into them fails, and a failed restore would remove them
+        first = self.cache.key(self.code, [write("a/p24.inp", "deck 1")], name="p24")
+        self.cache.store(first, [write("a/flux.txt", "pass 1\n")], name="p24")
+        second = self.cache.key(self.code, [write("a/p24.inp", "deck 2")], name="p24")
+        self.cache.store(second, [write("a/flux.txt", "pass 2\n")], name="p24")
+        self.cache.retrieve(first, "b", name="p24")
+        (restored,) = self.cache.retrieve(second, "b", name="p24")
+        with open(restored) as f:
+            self.assertEqual(f.read(), "pass 2\n")
+        self.assertTrue(os.path.samefile(restored, os.path.join(self.cache.entry(second), "flux.txt")))
+
     def test_aWritableEntryIsCopiedNotLinked(self):
         key = self.cache.key(self.code, [write("a/p24.inp", "deck")], name="p24")
         self.cache.store(key, [write("a/flux.txt", "no name in here\n")], name="p24")
@@ -311,3 +331,214 @@ class TestOutputCache(unittest.TestCase):
             self.assertEqual(outputCache.fromSettings(cs).root, "/machine/cache")
             here = cs.modified(newSettings={"outputCacheLocation": "/case/cache"})
             self.assertEqual(outputCache.fromSettings(here).root, "/case/cache")
+
+    def test_fromSettingsSetsTheCapAndTheFloor(self):
+        cs = settings.Settings().modified(newSettings={"outputCacheLocation": "/case/cache"})
+        with mock.patch.dict(os.environ, {outputCache.MAX_GB_VARIABLE: "", outputCache.MIN_FREE_GB_VARIABLE: ""}):
+            cache = outputCache.fromSettings(cs)
+            self.assertEqual(cache.maxBytes, outputCache.DEFAULT_MAX_GB * 1e9)
+            self.assertEqual(cache.minFreeBytes, outputCache.DEFAULT_MIN_FREE_GB * 1e9)
+            self.assertEqual(outputCache.DEFAULT_MIN_FREE_GB, 50.0)
+        with mock.patch.dict(os.environ, {outputCache.MIN_FREE_GB_VARIABLE: "", "ARMI_MIN_FREE_GB": "300"}):
+            cache = outputCache.fromSettings(cs)
+            self.assertEqual(cache.minFreeBytes, 50e9, "not the launch disk guard's floor")
+        with mock.patch.dict(os.environ, {outputCache.MAX_GB_VARIABLE: "20", outputCache.MIN_FREE_GB_VARIABLE: "5"}):
+            cache = outputCache.fromSettings(cs)
+            self.assertEqual((cache.maxBytes, cache.minFreeBytes), (20e9, 5e9))
+            capped = cs.modified(newSettings={"outputCacheMaxGB": 1.5, "outputCacheMinFreeGB": 0.0})
+            cache = outputCache.fromSettings(capped)
+            self.assertEqual((cache.maxBytes, cache.minFreeBytes), (1.5e9, 0.0), "the case's settings come first")
+
+
+class TestCacheBounds(unittest.TestCase):
+    """The cap, the free-space floor and what eviction leaves alone."""
+
+    def setUp(self):
+        self.td = TemporaryDirectoryChanger()
+        self.td.__enter__()
+        self.addCleanup(self.td.__exit__, None, None, None)
+        self.code = write("code.exe", "a stand-in executable")
+        self.block = os.statvfs(".").f_frsize if hasattr(os, "statvfs") else 4096
+
+    def file(self, cache, label, size=None):
+        """File an entry of one binary output of ``size`` bytes (a block by default) for ``label``; return its key."""
+        key = cache.key(self.code, [write(f"runs/{label}.inp", label)])
+        output = os.path.abspath(f"runs/{label}.bin")
+        with open(output, "wb") as f:
+            f.write(b"\xff" * (size or self.block))
+        cache.store(key, [output])
+        return key
+
+    def age(self, cache, key, seconds):
+        """Make an entry look last used ``seconds`` earlier than it was."""
+        manifest = os.path.join(cache.entry(key), outputCache.MANIFEST_NAME)
+        os.utime(manifest, (os.path.getmtime(manifest) - seconds,) * 2)
+
+    def filed(self, cache, keys):
+        return [cache.manifest(key) is not None for key in keys]
+
+    def evictions(self, cache):
+        path = os.path.join(cache.root, outputCache.EVICTION_LOG_NAME)
+        if not os.path.exists(path):
+            return []
+        with open(path) as f:
+            return f.read().splitlines()
+
+    def test_theCapEvictsTheLeastRecentlyUsed(self):
+        cache = OutputCache("cache", maxBytes=0, minFreeBytes=0)
+        keys = [self.file(cache, f"p{k}") for k in range(3)]
+        entrySize = cache.entries()[0][2]
+        for key, seconds in zip(keys, (300, 200, 100)):
+            self.age(cache, key, seconds)
+        self.assertIsNotNone(cache.retrieve(keys[0], "restored"), "a restore is a use")
+
+        capped = OutputCache("cache", maxBytes=3 * entrySize, minFreeBytes=0)
+        new = self.file(capped, "p3")
+        self.assertEqual(self.filed(capped, [*keys, new]), [True, False, True, True], "p1 was used least recently")
+        (line,) = self.evictions(capped)
+        self.assertIn(f"evicted {keys[1][:2]}/{keys[1]} size {entrySize} B", line)
+        self.assertIn("last used", line)
+        self.assertIn("cap", line)
+        self.assertLessEqual(capped.size()[0], 3 * entrySize)
+
+        self.file(capped, "big", size=4 * entrySize)
+        self.assertEqual(len(capped.entries()), 3, "bigger than the cap: refused, and nothing evicted for it")
+        self.assertIn("not filed", self.evictions(capped)[-1])
+
+    def test_theFloorEvictsAndRefusesOnlyWhenEvictionCannotMakeRoom(self):
+        cache = OutputCache("cache", maxBytes=0, minFreeBytes=0)
+        keys = [self.file(cache, f"p{k}") for k in range(3)]
+        for key, seconds in zip(keys, (300, 200, 100)):
+            self.age(cache, key, seconds)
+        entrySize = cache.entries()[0][2]
+        floor = 10 * entrySize
+        floored = OutputCache("cache", maxBytes=0, minFreeBytes=floor)
+
+        def disk(free):
+            return mock.patch.object(
+                outputCache.shutil, "disk_usage", return_value=shutil._ntuple_diskusage(0, 0, free)
+            )
+
+        # filing one more block would leave one block under the floor: the oldest entry goes, and the new one is filed
+        with disk(floor):
+            new = self.file(floored, "p3", size=entrySize)
+        self.assertEqual(self.filed(floored, [*keys, new]), [False, True, True, True])
+        self.assertIn("floor", self.evictions(floored)[-1])
+        # with more to free than the cache holds, nothing is evicted and nothing filed
+        with disk(floor - 10 * entrySize):
+            refused = self.file(floored, "p4", size=entrySize)
+        self.assertEqual(self.filed(floored, [*keys, new, refused]), [False, True, True, True, False])
+        self.assertIn("not filed", self.evictions(floored)[-1])
+
+    @unittest.skipIf(outputCache.fcntl is None, "in-use entries are known by flock locks")
+    def test_anEntryInUseIsNotEvicted(self):
+        cache = OutputCache("cache", maxBytes=0, minFreeBytes=0)
+        keys = [self.file(cache, f"p{k}") for k in range(2)]
+        for key, seconds in zip(keys, (200, 100)):
+            self.age(cache, key, seconds)
+
+        # another process restoring the oldest entry: its own lock on the entry, held as the cache is pruned
+        with outputCache._lockedEntry(cache.entry(keys[0]), exclusive=False) as held:
+            self.assertIsNotNone(held)
+            cache.prune(0)
+            self.assertEqual(self.filed(cache, keys), [True, False], "in use: kept, the other evicted instead")
+        cache.prune(0)
+        self.assertEqual(self.filed(cache, keys), [False, False], "evicted once nothing reads it")
+
+        # an entry still being filed is not an entry yet, and not counted or evicted
+        scratch = os.path.join(cache.root, "ab", ".incoming-x")
+        os.makedirs(scratch)
+        write(os.path.join(scratch, outputCache.MANIFEST_NAME), "{}")
+        self.assertEqual(cache.entries(), [])
+        cache.prune(0)
+        self.assertTrue(os.path.exists(scratch))
+
+    @unittest.skipIf(outputCache.fcntl is None, "in-use entries are known by flock locks")
+    def test_anotherProcessRestoringHoldsItsEntry(self):
+        cache = OutputCache("cache", maxBytes=0, minFreeBytes=0)
+        key = self.file(cache, "p0")
+        manifest = os.path.join(cache.entry(key), outputCache.MANIFEST_NAME)
+        hold = "import fcntl, os, sys; fd = os.open(sys.argv[1], os.O_RDONLY); fcntl.flock(fd, fcntl.LOCK_SH); "
+        hold += "print('held', flush=True); sys.stdin.read()"
+        holder = subprocess.Popen([sys.executable, "-c", hold, manifest], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), b"held")
+            self.assertEqual(cache.prune(0), 0, "held by another process")
+        finally:
+            holder.stdin.close()
+            holder.wait(timeout=60)
+            holder.stdout.close()
+        self.assertGreater(cache.prune(0), 0)
+
+    @unittest.skipIf(outputCache.fcntl is None, "in-use entries are known by flock locks")
+    def test_aRestoreHoldsItsEntryAgainstEviction(self):
+        cache = OutputCache("cache", maxBytes=0, minFreeBytes=0)
+        key = self.file(cache, "p0")
+        copy = outputCache._copy
+
+        def pruneWhileCopying(*args, **kwargs):
+            self.assertEqual(cache.prune(0), 0, "the entry being restored is in use")
+            return copy(*args, **kwargs)
+
+        with mock.patch.object(outputCache, "_copy", side_effect=pruneWhileCopying):
+            self.assertIsNotNone(cache.retrieve(key, "b"))
+        self.assertIsNotNone(cache.manifest(key))
+
+    def test_sizesCountEachInodeOnceAndFreedOnlyWhatHasNoOtherLink(self):
+        cache = OutputCache("cache", maxBytes=0, minFreeBytes=0)
+        linked, unlinked = self.file(cache, "p0"), self.file(cache, "p1")
+        (restored,) = cache.retrieve(linked, "run")
+        self.age(cache, linked, 200)
+        self.age(cache, unlinked, 100)
+        self.assertTrue(os.path.samefile(restored, os.path.join(cache.entry(linked), "p0.bin")))
+        sizes = {path: size for path, _, size in cache.entries()}
+        entrySize = sizes[cache.entry(unlinked)]
+        output = outputCache._footprint([restored])[0]
+        self.assertEqual(sizes[cache.entry(linked)], entrySize, "the cache holds a linked entry in full")
+        self.assertEqual(cache.size(), (2 * entrySize, 2 * entrySize - output), "but removing it frees the rest only")
+
+        # two links to one file count once
+        data = write("data/a", "x" * self.block)
+        os.link(data, "data/b")
+        self.assertEqual(outputCache._footprint([data, "data/b"])[0], outputCache._footprint([data])[0])
+
+        # the floor counts what evicting frees: the older, linked entry frees too little, so the next goes as well
+        # (counting sizes, the linked entry alone would have seemed enough)
+        floored = OutputCache("cache", maxBytes=0, minFreeBytes=entrySize)
+        usage = shutil._ntuple_diskusage(0, 0, entrySize)
+        with mock.patch.object(outputCache.shutil, "disk_usage", return_value=usage):
+            new = self.file(floored, "p2", size=entrySize)
+        self.assertEqual(self.filed(floored, [linked, unlinked, new]), [False, False, True])
+        first, second = self.evictions(floored)
+        self.assertIn(f"size {entrySize} B freed {entrySize - output} B", first)
+        self.assertIn(f"size {entrySize} B freed {entrySize} B", second)
+        with open(restored, "rb") as f:
+            self.assertEqual(f.read(), b"\xff" * self.block, "the run's linked copy outlives the entry")
+
+    def test_seedsAreNeverEvicted(self):
+        seed = OutputCache("seed", maxBytes=0, minFreeBytes=0)
+        seedKeys = [self.file(seed, f"s{k}") for k in range(2)]
+        entrySize = seed.entries()[0][2]
+        reader = OutputCache("own", seeds=[seed.root], maxBytes=entrySize, minFreeBytes=0)
+        self.assertIsNotNone(reader.retrieve(seedKeys[0], "b"))
+        own = [self.file(reader, f"p{k}") for k in range(3)]
+        self.assertEqual(self.filed(seed, seedKeys), [True, True], "a run reading a seed never evicts from it")
+        self.assertEqual(sum(self.filed(reader, own)), 1, "it evicts from its own directory")
+        reader.prune(0)
+        self.assertEqual(self.filed(seed, seedKeys), [True, True])
+        self.assertEqual(self.evictions(seed), [])
+
+    @unittest.skipIf(outputCache.fcntl is None, "in-use entries are known by flock locks")
+    def test_aSeedsOwnerKeepsTheEntryAReaderRestores(self):
+        seed = OutputCache("seed", maxBytes=0, minFreeBytes=0)
+        seedKeys = [self.file(seed, f"s{k}") for k in range(2)]
+        reader = OutputCache("own", seeds=[seed.root], maxBytes=0, minFreeBytes=0)
+        copy = outputCache._copy
+
+        def ownerPrunes(*args, **kwargs):
+            seed.prune(0)
+            return copy(*args, **kwargs)
+
+        with mock.patch.object(outputCache, "_copy", side_effect=ownerPrunes):
+            self.assertIsNotNone(reader.retrieve(seedKeys[1], "c"))
+        self.assertEqual(self.filed(seed, seedKeys), [False, True])

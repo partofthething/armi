@@ -93,7 +93,7 @@ class CodeTestCase(unittest.TestCase):
         with open("data.txt", "w") as f:
             f.write("cross sections\n")
         self.code = executers.Code("stand-in", os.path.abspath("code.sh"), successMarker="normal end")
-        self.cache = OutputCache("cache")
+        self.cache = OutputCache("cache", minFreeBytes=0)  # not a test of the free-space floor
 
     def tearDown(self):
         os.environ.pop("FAILURES", None)

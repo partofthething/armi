@@ -77,6 +77,8 @@ CONF_N_CYCLES = "nCycles"
 CONF_N_TASKS = "nTasks"
 CONF_NON_UNIFORM_ASSEM_FLAGS = "nonUniformAssemFlags"
 CONF_OUTPUT_CACHE_LOCATION = "outputCacheLocation"
+CONF_OUTPUT_CACHE_MAX_GB = "outputCacheMaxGB"
+CONF_OUTPUT_CACHE_MIN_FREE_GB = "outputCacheMinFreeGB"
 CONF_OUTPUT_FILE_EXTENSION = "outputFileExtension"
 CONF_PHYSICS_FILES = "savePhysicsFiles"
 CONF_PLOTS = "plots"
@@ -789,6 +791,26 @@ def defineSettings() -> list[setting.Setting]:
             "read-only seed caches, looked in when an entry is not in the first and never written. Empty uses the "
             "ARMI_OUTPUT_CACHE environment variable, or no cache.",
             isEnvironment=True,
+        ),
+        setting.Setting(
+            CONF_OUTPUT_CACHE_MAX_GB,
+            default=None,
+            label="Output Cache Cap (GB)",
+            description="The most the output cache's own directory may hold, in GB on disk (each hard-linked file "
+            "counted once). Filing an entry first evicts the entries used least recently to stay within it; 0 sets no "
+            "cap. Unset uses the ARMI_OUTPUT_CACHE_MAX_GB environment variable, else 150 GB. Seed caches are never "
+            "evicted from.",
+            schema=vol.All(vol.Coerce(float), vol.Range(min=0.0)),
+        ),
+        setting.Setting(
+            CONF_OUTPUT_CACHE_MIN_FREE_GB,
+            default=None,
+            label="Output Cache Free-Space Floor (GB)",
+            description="The free space, in GB, that filing an entry in the output cache must leave on its file "
+            "system. Entries used least recently are evicted to keep it; if that cannot, the entry is not filed. 0 "
+            "sets no floor. Unset uses the ARMI_OUTPUT_CACHE_MIN_FREE_GB environment variable, else 50 GB (independent "
+            "of the launch disk guard's ARMI_MIN_FREE_GB).",
+            schema=vol.All(vol.Coerce(float), vol.Range(min=0.0)),
         ),
         setting.Setting(
             CONF_MATERIAL_NAMESPACE_ORDER,
