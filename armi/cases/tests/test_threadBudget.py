@@ -253,6 +253,24 @@ class TestRunGraph(unittest.TestCase):
         self.assertGreater(time.monotonic() - started, 0.15)
 
 
+class TestForking(unittest.TestCase):
+    def test_aForkedWorkerDoesNotWaitOnItsParentsThreads(self):
+        """The parent holds every thread for its pool of forked workers; a worker's own runs still start."""
+        budget = ThreadBudget(cores=2, adaptive=False)
+        previous = threadBudget._host
+        threadBudget.setHostBudget(budget)
+        try:
+            with budget.lease(2):
+                pid = os.fork()
+                if pid == 0:  # the worker
+                    ok = threadBudget.hostBudget() is not budget and threadBudget.hostBudget().tryAcquire(1)
+                    os._exit(0 if ok else 1)
+                _, status = os.waitpid(pid, 0)
+            self.assertEqual(os.waitstatus_to_exitcode(status), 0)
+        finally:
+            threadBudget.setHostBudget(previous)
+
+
 class TestMeasuring(unittest.TestCase):
     def test_physicalCoresFromTheSiblings(self):
         with tempfile.TemporaryDirectory() as root:

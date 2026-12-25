@@ -16,6 +16,9 @@ is ever stopped or slowed; only new starts wait.
 A task bigger than the budget, or any task while the machine is full of other work, still starts when nothing of this
 run's is running, so a run always makes progress, one task at a time if need be.
 
+A pool of forked worker processes takes its size from the budget (:py:meth:`ThreadBudget.lease`); inside a forked
+worker the machine's budget is not asked again.
+
 Settings, from the environment when :py:func:`hostBudget` first builds the budget:
 
 =========================== ============ ===========================================================================
@@ -406,6 +409,21 @@ def hostBudget() -> ThreadBudget:
             _host = ThreadBudget.fromEnvironment()
             runLog.info(f"Thread budget: {_host}")
         return _host
+
+
+def _forked() -> None:
+    """
+    In a forked child, the parent's budget -- with threads held by threads of the parent that are not here -- is not
+    this process's. The parent sized its pool of forked workers to its budget (:py:meth:`ThreadBudget.lease`), so a
+    worker does not ask again: its runs go as a fixed budget of every logical CPU lets them.
+    """
+    global _host, _hostLock
+    _hostLock = threading.Lock()
+    _host = ThreadBudget(adaptive=False, cores=logicalCpus())
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_forked)
 
 
 def setHostBudget(budget: ThreadBudget | None) -> None:
