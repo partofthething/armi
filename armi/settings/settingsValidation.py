@@ -456,7 +456,7 @@ class Inspector:
         )
 
         self.addQuery(
-            lambda: self.cs["outputCacheLocation"] and not os.path.exists(self.cs["outputCacheLocation"]),
+            lambda: any(not os.path.exists(r) for r in self.cs["outputCacheLocation"].split(os.pathsep) if r),
             "`outputCacheLocation` path {} does not exist. Please specify a location that exists.".format(
                 self.cs["outputCacheLocation"]
             ),

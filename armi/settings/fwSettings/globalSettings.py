@@ -785,7 +785,9 @@ def defineSettings() -> list[setting.Setting]:
             description="Directory where the outputs of external code runs are filed under the hash of "
             "everything that determines them, and restored instead of run again: in a rerun, in another "
             "case asking for the same calculation, or for anyone sharing the directory (see "
-            "armi.utils.outputCache). Empty uses the ARMI_OUTPUT_CACHE environment variable, or no cache.",
+            "armi.utils.outputCache). More directories after it, separated by the path separator (':'), are "
+            "read-only seed caches, looked in when an entry is not in the first and never written. Empty uses the "
+            "ARMI_OUTPUT_CACHE environment variable, or no cache.",
             isEnvironment=True,
         ),
         setting.Setting(
