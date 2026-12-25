@@ -9,7 +9,7 @@ import time
 import unittest
 from unittest import mock
 
-from armi.cases import runners
+from armi.cases import runners, threadBudget
 from armi.cases.inputModifiers.inputModifiers import (
     DesignFunctionModifier,
     DesignModifier,
@@ -537,9 +537,12 @@ class TestRunCommands(unittest.TestCase):
                 runner.runCommands([{"directory": "a", "argv": ["true"], "after": [0]}])
 
     def test_threadsPerJob(self):
+        """Each command takes its threads from the machine's budget; no count of commands caps them."""
         runner = LocalRunner(threadsPerJob=4)
         self.assertEqual(runner.env["OMP_NUM_THREADS"], "4")
-        self.assertEqual(runner.maxWorkers, max(1, (os.cpu_count() or 1) // 4))
+        self.assertIsNone(runner.maxWorkers)
+        self.assertIs(runner.budget, threadBudget.hostBudget())
+        self.assertEqual(runner.claims([4, 1]), [(runner.budget, 4), (runner.budget, 1)])
 
 
 def fakeSbatch(submitted):

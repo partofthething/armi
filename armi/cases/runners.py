@@ -97,6 +97,7 @@ def _timedOut(returnCode: int, timeout: float | None, elapsed: float | None) -> 
 
 if TYPE_CHECKING:
     from armi.cases.case import Case
+    from armi.cases.threadBudget import ThreadBudget
 
 
 @dataclass(eq=False)
@@ -151,12 +152,13 @@ class Job:
 
 class SuiteRunner:
     """
-    Runs a suite's cases as cached, dependency-ordered jobs, ``maxWorkers`` at a time.
+    Runs a suite's cases as cached, dependency-ordered jobs, ``maxWorkers`` at a time, or as their threads fit in the
+    runner's :py:attr:`budget`.
 
     Parameters
     ----------
-    maxWorkers : int
-        Jobs running at once.
+    maxWorkers : int, optional
+        Jobs running at once; no cap but the :py:attr:`budget` when None.
     timeout : float, optional
         Seconds a job may run before it and everything it started is killed.
     rerun : bool
@@ -166,10 +168,22 @@ class SuiteRunner:
     #: The interpreter that runs case workers, wherever this runner runs them.
     python = "python3"
 
-    def __init__(self, maxWorkers: int = 1, timeout: float | None = None, rerun: bool = False):
+    #: The threads of the machine this runner's commands draw on (:py:class:`~armi.cases.threadBudget.ThreadBudget`);
+    #: None where only ``maxWorkers`` bounds them.
+    budget = None
+
+    #: Threads a job, or a command that does not say, takes.
+    threadsPerJob = 1
+
+    def __init__(self, maxWorkers: int | None = 1, timeout: float | None = None, rerun: bool = False):
         self.maxWorkers = maxWorkers
         self.timeout = timeout
         self.rerun = rerun
+
+    def claims(self, threads: Sequence[int]) -> list | None:
+        """What items of ``threads`` each hold of :py:attr:`budget` (:py:func:`runGraph`); None without a budget."""
+        budget = self.budget
+        return None if budget is None else [(budget, t) for t in threads]
 
     def run(self, suite) -> dict[str, dict]:
         """Run the suite and return each case's result, by title."""
@@ -185,7 +199,13 @@ class SuiteRunner:
         position = {id(job): i for i, job in enumerate(pending)}
         waitsOn = [[position[id(d)] for d in job.dependencies if id(d) in position] for job in pending]
         outcomes = runGraph(
-            len(pending), waitsOn, lambda i: self._runJob(pending[i], app), lambda s: s == "ok", self.maxWorkers
+            len(pending),
+            waitsOn,
+            lambda i: self._runJob(pending[i], app),
+            lambda s: s == "ok",
+            self.maxWorkers,
+            claims=self.claims([self.threadsPerJob] * len(pending)),
+            labels=[job.title for job in pending],
         )
         for job, status in zip(pending, outcomes):
             if status is None:
@@ -293,7 +313,8 @@ class SuiteRunner:
 
     def runCommands(self, commands: Sequence[dict]) -> list[int]:
         """
-        Run many commands, ``maxWorkers`` at a time, and return their exit codes in order.
+        Run many commands, ``maxWorkers`` at a time or as their threads fit in the :py:attr:`budget`, and return their
+        exit codes in order.
 
         Each command is a dict of :py:meth:`runCommand` arguments. This serves the middle of a run as well as a
         suite: an interface that needs a hundred external code runs (code inputs, say) writes each into its own
@@ -302,12 +323,20 @@ class SuiteRunner:
 
         A command may also list, under ``"after"``, the positions of commands it must follow (a branch calculation
         after the reference it restarts from, say). It starts once they have all exited with 0, and is not run at all
-        (:py:data:`SKIPPED`) if any of them did not.
+        (:py:data:`SKIPPED`) if any of them did not. It may say under ``"threads"`` how many threads it takes
+        (:py:attr:`threadsPerJob` if not).
         """
         commands = [{"timeout": self.timeout, **c} for c in commands]
         waitsOn = [list(c.pop("after", ())) for c in commands]
+        threads = [c.pop("threads", self.threadsPerJob) for c in commands]
         codes = runGraph(
-            len(commands), waitsOn, lambda i: self.runCommand(**commands[i]), lambda code: code == 0, self.maxWorkers
+            len(commands),
+            waitsOn,
+            lambda i: self.runCommand(**commands[i]),
+            lambda code: code == 0,
+            self.maxWorkers,
+            claims=self.claims(threads),
+            labels=[f"{c['argv'][0]} in {c['directory']}" for c in commands],
         )
         return [SKIPPED if code is None else code for code in codes]
 
@@ -632,26 +661,38 @@ class LocalRunner(SuiteRunner):
 
     Case workers get this interpreter and its ``sys.path``, so tasks and applications importable here (including
     modules found through ``sys.path`` changes made by a driver script) import the same way in the workers. Every
-    command runs under the :py:data:`memoryGuard`.
+    command runs under the :py:data:`memoryGuard`, and they start as their threads fit in the machine's thread budget
+    (:py:func:`armi.cases.threadBudget.hostBudget`), which every runner here shares.
 
     Parameters
     ----------
     maxWorkers : int, optional
-        Commands running at once. Defaults to as many as fit on this machine's cores at ``threadsPerJob`` each.
+        Commands running at once, at most; no cap but the thread budget when not given.
     env : dict, optional
         Extra environment variables for every command.
     threadsPerJob : int, optional
-        Threads each command may use, passed to the codes it runs as ``OMP_NUM_THREADS``. Workers times threads should
-        not exceed the cores, or the codes compete for them.
+        Threads each job (and each command that does not say) takes from the budget, passed to the codes it runs as
+        ``OMP_NUM_THREADS``.
+    budget : ThreadBudget, optional
+        A budget of its own instead of the machine's.
     """
 
-    def __init__(self, maxWorkers: int | None = None, timeout=None, rerun=False, env=None, threadsPerJob=None):
-        cores = os.cpu_count() or 1
-        super().__init__(maxWorkers or max(1, cores // (threadsPerJob or 1)), timeout, rerun)
+    def __init__(
+        self, maxWorkers: int | None = None, timeout=None, rerun=False, env=None, threadsPerJob=None, budget=None
+    ):
+        super().__init__(maxWorkers, timeout, rerun)
         self.python = sys.executable
         self.env = dict(env or {})
+        self.threadsPerJob = threadsPerJob or 1
+        self._budget = budget
         if threadsPerJob:
             self.env.setdefault("OMP_NUM_THREADS", str(threadsPerJob))
+
+    @property
+    def budget(self):
+        from armi.cases import threadBudget
+
+        return self._budget or threadBudget.hostBudget()
 
     def __repr__(self):
         return "<LocalRunner>"
@@ -1160,37 +1201,85 @@ def runGraph(
     waitsOn: Sequence[Sequence[int]],
     execute: Callable[[int], object],
     succeeded: Callable[[object], bool],
-    maxWorkers: int,
+    maxWorkers: int | None = None,
+    claims: Sequence[tuple["ThreadBudget", int] | None] | None = None,
+    labels: Sequence[str] | None = None,
 ) -> list:
     """
-    Run ``execute(i)`` for ``i`` in ``range(count)``, ``maxWorkers`` at a time, each once those it waits on succeeded.
+    Run ``execute(i)`` for ``i`` in ``range(count)``, each once those it waits on succeeded.
 
     ``waitsOn[i]`` lists the items ``i`` waits on, and ``succeeded`` judges what ``execute`` returned. An item is not
     run if something it waits on did not succeed (or was itself not run). Returns what ``execute`` returned for each
     item, in order, with ``None`` for those not run.
+
+    What may run at once is bounded two ways, either or both. ``maxWorkers`` caps the items running at once.
+    ``claims[i]``, a ``(budget, threads)`` pair (:py:class:`~armi.cases.threadBudget.ThreadBudget`), says item ``i``
+    holds that many threads of that budget while it runs, and starts only when they fit. Of the items ready, the first
+    in order goes first; a later one that fits goes ahead of an earlier one that does not. ``labels`` name the items in
+    the budget's log.
     """
     outcomes: list = [None] * count
     finished = [False] * count
     ok = [False] * count
     pending = list(range(count))
     running = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, maxWorkers)) as pool:
+    claims = claims or [None] * count
+
+    def name(i):
+        return labels[i] if labels else f"item {i}"
+
+    def run(i):
+        try:
+            return execute(i)
+        finally:
+            if claims[i] is not None:
+                budget, threads = claims[i]
+                budget.release(threads, name(i))
+
+    def start(i) -> bool:
+        if maxWorkers is not None and len(running) >= maxWorkers:
+            return False
+        if claims[i] is not None:
+            budget, threads = claims[i]
+            return budget.tryAcquire(threads, name(i))
+        return True
+
+    budgets = {id(c[0]): c[0] for c in claims if c is not None}
+    retry = min((b.sampleSeconds for b in budgets.values()), default=None)
+    waiting = False
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(count, maxWorkers or count))) as pool:
         while pending or running:
-            progressed = False
+            held = progressed = False
+            refused = []
             for i in list(pending):
                 if any(finished[d] and not ok[d] for d in waitsOn[i]):
                     finished[i] = True
-                elif all(ok[d] for d in waitsOn[i]) and len(running) < maxWorkers:
-                    running[pool.submit(execute, i)] = i
+                elif not all(ok[d] for d in waitsOn[i]):
+                    continue
+                elif start(i):
+                    running[pool.submit(run, i)] = i
                 else:
+                    held = True
+                    if claims[i] is not None:
+                        refused.append(i)
                     continue
                 pending.remove(i)
                 progressed = True
+            if refused and not waiting:
+                # once a wait, not every pass: the first run held back says why
+                budget, threads = claims[refused[0]]
+                budget.explainWait(threads, f"{name(refused[0])} (and {len(refused) - 1} more ready)")
+            waiting = bool(refused)
             if not running:
-                if pending and not progressed:
+                if pending and not progressed and not held:
                     raise RuntimeError(f"Items {pending} wait on each other in a cycle")
+                if held:
+                    # every thread is held by other work of this process: wait for some to come back
+                    next(iter(budgets.values())).wait()
                 continue
-            done, _ = concurrent.futures.wait(running, return_when=concurrent.futures.FIRST_COMPLETED)
+            done, _ = concurrent.futures.wait(
+                running, timeout=retry if held else None, return_when=concurrent.futures.FIRST_COMPLETED
+            )
             for future in done:
                 i = running.pop(future)
                 outcomes[i] = future.result()
