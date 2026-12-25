@@ -35,7 +35,8 @@ Settings, from the environment when :py:func:`hostBudget` first builds the budge
 =========================== ============ ===========================================================================
 
 Every wait is logged with the reason (how many threads the run holds, the budget and what it is made of), and every
-change of the budget, so a run's log shows why it waited.
+move of the budget by a tenth of its ceiling or more, so a run's log shows why it waited; the trace has every
+sample.
 """
 
 import contextlib
@@ -226,6 +227,7 @@ class ThreadBudget:
         self.others: float | None = None
         self._sampled = None
         self._last = None
+        self._logged = None
         self._lock = threading.Condition()
 
     def __repr__(self):
@@ -272,10 +274,13 @@ class ThreadBudget:
         # at most every core
         others = min(self.others, self.cores)
         budget = max(0, min(self.ceiling, round(self.cores - others - self.headroom)))
-        if budget != self._last:
-            if self._last is not None:
-                runLog.info(f"Thread budget {self._last} -> {budget}: {self._why(budget)}")
-            self._last = budget
+        self._last = budget
+        # the log tells of moves worth a look (a tenth of the ceiling, at least 2); the trace has every sample
+        if self._logged is None:
+            self._logged = budget
+        elif abs(budget - self._logged) >= max(2, self.ceiling // 10):
+            runLog.info(f"Thread budget {self._logged} -> {budget}: {self._why(budget)}")
+            self._logged = budget
         if sampled:
             self._record("sample")
         return budget
@@ -298,7 +303,7 @@ class ThreadBudget:
         unit = "logical CPUs" if self.logical else "cores"
         if not self.adaptive:
             return f"{budget} of {self.cores} {unit}, fixed"
-        cap = f", capped at {self.maxThreads}" if self.maxThreads and self.maxThreads < self.cores else ""
+        cap = f", cap {self.maxThreads}" if self.maxThreads and self.maxThreads < self.cores else ""
         return (
             f"{self.cores} {unit} - {self.others:.1f} others' load - {self.headroom} headroom{cap}; "
             f"{self.inUse} held by this run"
