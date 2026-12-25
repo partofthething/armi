@@ -72,13 +72,13 @@ class TestArithmetic(unittest.TestCase):
             {
                 "ARMI_MAX_THREADS": "72",
                 "ARMI_THREAD_BUDGET": "fixed",
-                "ARMI_THREAD_CPUS": "logical",
+                "ARMI_THREAD_CPUS": "physical",
                 "ARMI_THREAD_HEADROOM": "4",
             }
         )
-        self.assertEqual((budget.maxThreads, budget.adaptive, budget.logical, budget.headroom), (72, False, True, 4))
+        self.assertEqual((budget.maxThreads, budget.adaptive, budget.logical, budget.headroom), (72, False, False, 4))
         defaults = ThreadBudget.fromEnvironment({})
-        self.assertEqual((defaults.maxThreads, defaults.adaptive, defaults.logical), (None, True, False))
+        self.assertEqual((defaults.maxThreads, defaults.adaptive, defaults.logical), (None, True, True))
         self.assertEqual(defaults.headroom, threadBudget.DEFAULT_HEADROOM)
         with self.assertRaises(ValueError):
             ThreadBudget.fromEnvironment({"ARMI_THREAD_BUDGET": "greedy"})

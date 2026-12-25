@@ -25,14 +25,20 @@ Settings, from the environment when :py:func:`hostBudget` first builds the budge
 ``ARMI_MAX_THREADS``        unset        The most threads the run may use at once, whatever the machine has free.
 ``ARMI_THREAD_BUDGET``      ``adaptive`` ``adaptive`` follows the other users' load; ``fixed`` is the cap (or every
                                          core) whatever the load.
-``ARMI_THREAD_CPUS``        ``physical`` What a core is: ``physical`` counts physical cores (an SMT sibling does not
-                                         count, since two busy siblings each run at little more than half speed);
-                                         ``logical`` counts every logical CPU.
+``ARMI_THREAD_CPUS``        ``logical``  What a core is: ``logical`` counts every logical CPU; ``physical`` counts
+                                         physical cores only (an SMT sibling does not count).
 ``ARMI_THREAD_HEADROOM``    2            Cores an adaptive budget leaves free, for the run's own Python and the
                                          machine's housekeeping.
 ``ARMI_THREAD_TRACE``       unset        A file to append every budget decision to, one JSON object a line: when
                                          each task waited, started and ended, and the budget every few seconds.
 =========================== ============ ===========================================================================
+
+Logical CPUs are the default because the others' load is measured in them (busy time, which the kernel counts per
+logical CPU), so a budget in the same unit leaves exactly the idle ones; and because the SMT siblings add work: two
+compute-bound processes on the two siblings of one core get about 1.24 times the throughput of one alone. Counted in
+physical cores, a machine whose other users keep more logical CPUs busy than it has cores leaves a budget of none,
+and the run goes one task at a time on a machine with idle CPUs. ``physical`` suits work that loses more than it gains
+from sharing a core (memory-bound codes, or tasks whose wall time matters more than the throughput).
 
 Every wait is logged with the reason (how many threads the run holds, the budget and what it is made of), and every
 move of the budget by a tenth of its ceiling or more, so a run's log shows why it waited; the trace has every
@@ -184,7 +190,7 @@ class ThreadBudget:
         Follow the load of the machine's other users (the cores, less their load, less ``headroom``); otherwise the
         budget is ``maxThreads`` (or every core) whatever the load.
     logical : bool
-        Count logical CPUs rather than physical cores.
+        Count logical CPUs (the default) rather than physical cores.
     headroom : int
         Cores an adaptive budget leaves free.
     cores : int, optional
@@ -204,7 +210,7 @@ class ThreadBudget:
         self,
         maxThreads: int | None = None,
         adaptive: bool = True,
-        logical: bool = False,
+        logical: bool = True,
         headroom: int = DEFAULT_HEADROOM,
         cores: int | None = None,
         load=None,
@@ -241,7 +247,7 @@ class ThreadBudget:
         """The budget the ``ARMI_THREAD_*`` variables (and ``ARMI_MAX_THREADS``) describe."""
         environ = os.environ if environ is None else environ
         mode = environ.get(MODE_ENV, "adaptive").strip().lower()
-        cpus = environ.get(CPUS_ENV, "physical").strip().lower()
+        cpus = environ.get(CPUS_ENV, "logical").strip().lower()
         if mode not in ("adaptive", "fixed"):
             raise ValueError(f"{MODE_ENV} is adaptive or fixed, not {mode}")
         if cpus not in ("physical", "logical"):
