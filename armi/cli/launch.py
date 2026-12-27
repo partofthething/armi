@@ -106,6 +106,10 @@ def _summary(name: str, status: dict) -> str:
         extra = f" (exit {status['exitCode']})"
     if status.get("reason"):
         extra = f" ({status['reason']})"
+    if status.get("survivors"):
+        extra += f", {len(status['survivors'])} processes still running after the stop: " + ", ".join(
+            str(p["pid"]) for p in status["survivors"]
+        )
     if status.get("availableMemoryGB") is not None and status.get("state") == "running":
         extra += f", {status['availableMemoryGB']} GB free"
     return f"{name:32s} {status.get('state', 'unknown'):8s} {when}{extra}"

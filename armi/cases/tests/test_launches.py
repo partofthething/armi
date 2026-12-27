@@ -21,6 +21,22 @@ def _until(launch, states, seconds=30):
     return status
 
 
+def _pidsRunning(command):
+    """The live processes whose command line is ``command``."""
+    found = []
+    for name in os.listdir("/proc"):
+        try:
+            with open(f"/proc/{name}/cmdline", "rb") as f:
+                line = f.read().replace(b"\0", b" ").decode().strip()
+            with open(f"/proc/{name}/stat") as f:
+                stat = f.read()
+        except (OSError, ValueError):
+            continue
+        if line == command and stat[stat.rfind(")") + 2] not in "ZX":
+            found.append(int(name))
+    return found
+
+
 class TestLocalLaunches(unittest.TestCase):
     def setUp(self):
         self.tmp = TemporaryDirectoryChanger()
@@ -106,6 +122,21 @@ class TestLocalLaunches(unittest.TestCase):
         _until(launch, ("running",))
         launch.stop()
         self.assertEqual(_until(launch, ("stopped",))["state"], "stopped")
+
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "needs /proc to see a session")
+    def test_aStopLeavesNothingRunningAndSaysSo(self):
+        """A ``timeout`` inside the command moves its command to a process group of its own; the stop gets it too."""
+        launch = self.launch("nested", "timeout 60 sleep 61.25; echo after")
+        _until(launch, ("running",))
+        deadline = time.time() + 10
+        while not _pidsRunning("sleep 61.25") and time.time() < deadline:
+            time.sleep(0.1)
+        self.assertTrue(_pidsRunning("sleep 61.25"))
+        launch.stop()
+        status = _until(launch, ("stopped",))
+        self.assertEqual(status["survivors"], [])
+        self.assertIn("nothing it started is still running", launch.log())
+        self.assertEqual(_pidsRunning("sleep 61.25"), [])
 
     def test_aRunningLaunchCannotBeStartedAgain(self):
         launch = self.launch("busy", "sleep 60")

@@ -6,7 +6,8 @@ host and starts it there in a session of its own, so it outlives the connection 
 launches it comes after, runs the command with the launch's environment and frozen code, and keeps
 :py:data:`STATUS_FILE` current: ``waiting``, ``running`` (with a heartbeat), then ``done``, ``failed``, ``stopped`` or
 ``skipped`` (a launch it came after did not finish). The command's output goes to :py:data:`LOG_FILE`. A
-:py:data:`STOP_FILE` in the directory stops the command and everything it started.
+:py:data:`STOP_FILE` in the directory stops the command and everything it started, and the status then lists under
+``survivors`` whatever of it is still running (``[]`` when nothing is; None where that cannot be told).
 
 A launch that says how much disk it will write (the job's ``disk``: ``{"estimateGB", "path", "minFreeGB"}``) is
 ``refused`` rather than started if that would leave less than ``minFreeGB`` free (:py:data:`MIN_FREE_GB` by default)
@@ -66,26 +67,90 @@ def readJson(path):
         return None
 
 
-def killGroup(child):
+def killGroup(child) -> list[dict] | None:
     """
-    Stop a process started with ``start_new_session`` and everything it started: politely, then not.
+    Stop a process started with ``start_new_session`` and everything it started: politely, then not. Returns the
+    processes of its session still alive afterwards (``[]`` when none), or None where that cannot be told.
 
-    On POSIX that is its process group. Windows has no process groups, so there the process tree is found with
+    On POSIX that is its session: its process group, and on Linux every process in the session as well. A command can
+    move its children into process groups of their own (``timeout`` does, so a ``timeout`` inside a script used to keep
+    running when the launch stopped); they stay in the session. Every process gets the polite signal and some seconds
+    to go, and whatever is left gets the other. Windows has no process groups, so there the process tree is found with
     ``psutil`` when it is installed, and otherwise only the process itself is stopped.
     """
     if not hasattr(os, "killpg"):
         _killTree(child)
-        return
-    for sig, wait in ((signal.SIGTERM, GRACE_SECONDS), (signal.SIGKILL, None)):
-        try:
-            os.killpg(child.pid, sig)
-        except ProcessLookupError:
-            return
-        try:
-            child.wait(timeout=wait)
-            return
-        except subprocess.TimeoutExpired:
+        return None
+    for sig, wait in ((signal.SIGTERM, GRACE_SECONDS), (signal.SIGKILL, GRACE_SECONDS)):
+        _signalSession(child.pid, sig)
+        if _sessionEnds(child, wait):
+            break
+    return survivors(child.pid)
+
+
+def sessionMembers(sid: int) -> list[int] | None:
+    """The live processes of session ``sid``, other than this one, or None where ``/proc`` cannot tell."""
+    if not os.path.isdir("/proc/self"):
+        return None
+    members = []
+    for name in os.listdir("/proc"):
+        if not name.isdigit() or int(name) == os.getpid():
             continue
+        try:
+            with open(f"/proc/{name}/stat") as f:
+                stat = f.read()
+        except OSError:
+            continue  # gone meanwhile
+        # after the command name in parentheses: state, ppid, pgrp, session, ...
+        fields = stat[stat.rfind(")") + 2 :].split()
+        if len(fields) > 3 and int(fields[3]) == sid and fields[0] not in "ZX":
+            members.append(int(name))
+    return members
+
+
+def survivors(sid: int) -> list[dict] | None:
+    """The live processes of session ``sid`` with their command lines, or None where that cannot be told."""
+    members = sessionMembers(sid)
+    if members is None:
+        return None
+    found = []
+    for pid in members:
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                command = f.read().replace(b"\0", b" ").decode(errors="replace").strip()
+        except OSError:
+            continue
+        found.append({"pid": pid, "command": command})
+    return found
+
+
+def _signalSession(sid: int, sig):
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(sid, sig)
+    for pid in sessionMembers(sid) or []:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(pid, sig)
+
+
+def _describeSurvivors(left: list[dict] | None) -> str:
+    if left is None:
+        return "whether anything it started is still running cannot be told here"
+    if not left:
+        return "nothing it started is still running"
+    return f"{len(left)} processes it started are still running: " + "; ".join(
+        f"{p['pid']} {p['command']}" for p in left
+    )
+
+
+def _sessionEnds(child, seconds: float) -> bool:
+    """Whether the child has ended and its session is empty within ``seconds``."""
+    deadline = time.time() + seconds
+    while True:
+        if child.poll() is not None and not sessionMembers(child.pid):
+            return True
+        if time.time() > deadline:
+            return False
+        time.sleep(0.1)
 
 
 def _killTree(child):
@@ -235,6 +300,9 @@ def waitFor(directory: str, job: dict) -> str | None:
 def run(directory: str) -> int:
     directory = os.path.abspath(directory)
     job = readJson(os.path.join(directory, JOB_FILE))
+    if job is None:
+        print(f"no readable {JOB_FILE} in {directory}", file=sys.stderr)
+        return 2
     stopPath = os.path.join(directory, STOP_FILE)
     if os.path.exists(stopPath):
         os.remove(stopPath)
@@ -289,8 +357,10 @@ def run(directory: str) -> int:
             except subprocess.TimeoutExpired:
                 pass
             if os.path.exists(stopPath):
-                killGroup(child)
+                left = killGroup(child)
                 stopped, code = True, child.wait()
+                writeStatus(directory, survivors=left)
+                log.write(f"=== {now()} stopped; {_describeSurvivors(left)}\n")
                 break
             beats += 1
             written = {}
