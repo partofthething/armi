@@ -29,6 +29,11 @@ Settings, from the environment when :py:func:`hostBudget` first builds the budge
                                          physical cores only (an SMT sibling does not count).
 ``ARMI_THREAD_HEADROOM``    2            Cores an adaptive budget leaves free, for the run's own Python and the
                                          machine's housekeeping.
+``ARMI_THREAD_FLOOR``       unset        Threads this machine's user keeps whatever the other users' load: an
+                                         adaptive budget is never below this less what the user's other processes
+                                         (not this run's) keep busy. For a machine shared on terms, e.g. half each.
+``ARMI_MIN_MEMORY_GB``      unset        No new task starts while the machine's available memory
+                                         (``MemAvailable``) is below this, unless nothing of this run's is running.
 ``ARMI_THREAD_TRACE``       unset        A file to append every budget decision to, one JSON object a line: when
                                          each task waited, started and ended, and the budget every few seconds.
 =========================== ============ ===========================================================================
@@ -39,6 +44,11 @@ compute-bound processes on the two siblings of one core get about 1.24 times the
 physical cores, a machine whose other users keep more logical CPUs busy than it has cores leaves a budget of none,
 and the run goes one task at a time on a machine with idle CPUs. ``physical`` suits work that loses more than it gains
 from sharing a core (memory-bound codes, or tasks whose wall time matters more than the throughput).
+
+With a floor, the other users are those with another user id: the load of the user's own other processes (another
+run, another agent's jobs) counts against the floor, and the other users' load against the rest of the machine. When
+they return the budget falls back to the floor; nothing running is stopped, and nothing new starts until the run is
+back under it.
 
 Every wait is logged with the reason (how many threads the run holds, the budget and what it is made of), and every
 move of the budget by a tenth of its ceiling or more, so a run's log shows why it waited; the trace has every
@@ -59,6 +69,8 @@ MAX_THREADS_ENV = "ARMI_MAX_THREADS"
 MODE_ENV = "ARMI_THREAD_BUDGET"
 CPUS_ENV = "ARMI_THREAD_CPUS"
 HEADROOM_ENV = "ARMI_THREAD_HEADROOM"
+FLOOR_ENV = "ARMI_THREAD_FLOOR"
+MEMORY_ENV = "ARMI_MIN_MEMORY_GB"
 TRACE_ENV = "ARMI_THREAD_TRACE"
 
 #: Cores an adaptive budget leaves free when ``ARMI_THREAD_HEADROOM`` does not say.
@@ -69,6 +81,18 @@ SMOOTHING_SECONDS = 60.0
 
 #: Seconds between looks at the load, and between a waiting task's looks at the budget.
 SAMPLE_SECONDS = 5.0
+
+
+def availableMemoryGb(meminfo: str = "/proc/meminfo") -> float:
+    """The machine's available memory (``MemAvailable``), GB; infinite where it cannot be read."""
+    try:
+        with open(meminfo) as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) / 1024**2
+    except OSError:
+        pass
+    return math.inf
 
 
 def logicalCpus() -> int:
@@ -107,6 +131,9 @@ class ProcLoad:
     machine (``/proc/stat``) less the CPU time of this process and every process under it. A descendant's time counts
     as this run's even after it has ended, since its parent then holds it (``cutime``), so a process ending between
     two samples is not mistaken for someone else's load.
+
+    It also keeps, as :py:attr:`otherUsers`, the load of the processes of other user ids: the machine's busy time less
+    the CPU time of every process of this one's user.
     """
 
     def __init__(self, proc: str = "/proc", pid: int | None = None):
@@ -114,12 +141,16 @@ class ProcLoad:
         self.pid = pid or os.getpid()
         self.ticks = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
         self._last = None
+        self.uid = os.getuid() if hasattr(os, "getuid") else None
+        #: The other user ids' load, in busy logical CPUs, at the last :py:meth:`initial` or :py:meth:`sample`.
+        self.otherUsers: float | None = None
 
     def initial(self) -> float:
         """The others' load to start from: the 1-minute load average, less this run's own running processes."""
         with open(os.path.join(self.proc, "loadavg")) as f:
             average = float(f.read().split()[0])
         self._last = self._read()
+        self.otherUsers = max(0.0, average - self._userRunning())
         return max(0.0, average - self._ownRunning())
 
     def sample(self) -> float:
@@ -128,33 +159,44 @@ class ProcLoad:
         last, self._last = self._last, now
         if last is None:
             return 0.0
-        busy, total, own = (a - b for a, b in zip(now, last))
+        busy, total, own, user = (a - b for a, b in zip(now, last))
         if total <= 0:
             return 0.0
         cpus = self._cpus()
         machine = busy / total * cpus
         elapsed = total / cpus / self.ticks
-        ours = own / self.ticks / elapsed if elapsed > 0 else 0.0
-        return max(0.0, machine - ours)
+        rate = (lambda ticks: ticks / self.ticks / elapsed) if elapsed > 0 else (lambda ticks: 0.0)
+        # a process of the user's that ended since the last sample takes its time with it: never below this run's
+        self.otherUsers = max(0.0, machine - max(rate(user), rate(own)))
+        return max(0.0, machine - rate(own))
 
     def _cpus(self) -> int:
         with open(os.path.join(self.proc, "stat")) as f:
             return sum(1 for line in f if line.startswith("cpu") and line[3].isdigit()) or 1
 
-    def _read(self) -> tuple[int, int, int]:
-        """Busy and total ticks of the whole machine, and the CPU ticks of this process and its descendants."""
+    def _read(self) -> tuple[int, int, int, int]:
+        """
+        Busy and total ticks of the whole machine, the CPU ticks of this process and its descendants, and those of
+        every process of this user's.
+        """
         with open(os.path.join(self.proc, "stat")) as f:
             fields = [int(v) for v in f.readline().split()[1:]]
         user, nice, system, idle, iowait, irq, softirq, steal = (fields + [0] * 8)[:8]
         busy = user + nice + system + irq + softirq + steal
-        return busy, busy + idle + iowait, sum(cpu for _, cpu, _ in self._tree())
+        stats = self._stats()
+        own = sum(cpu for _, cpu, _ in self._tree(stats))
+        mine = sum(cpu for cpu, _, uid in stats.values() if uid == self.uid)
+        return busy, busy + idle + iowait, own, mine
 
     def _ownRunning(self) -> int:
-        return sum(1 for _, _, state in self._tree() if state == "R")
+        return sum(1 for _, _, state in self._tree(self._stats()) if state == "R")
 
-    def _tree(self) -> list[tuple[int, int, str]]:
-        """(pid, CPU ticks including reaped children, state) of this process and every process under it."""
-        stats, children = {}, {}
+    def _userRunning(self) -> int:
+        return sum(1 for _, state, uid in self._stats().values() if uid == self.uid and state == "R")
+
+    def _stats(self) -> dict[int, tuple[int, str, int | None]]:
+        """(CPU ticks including reaped children, state, user id) of every process, by pid; parents in ``_ppids``."""
+        stats, self._ppids = {}, {}
         for name in os.listdir(self.proc):
             if not name.isdigit():
                 continue
@@ -167,13 +209,27 @@ class ProcLoad:
             rest = text[text.rindex(")") + 2 :].split()
             state, ppid = rest[0], int(rest[1])
             cpu = sum(int(v) for v in rest[11:15])  # utime, stime, cutime, cstime
-            stats[int(name)] = (cpu, state)
-            children.setdefault(ppid, []).append(int(name))
+            stats[int(name)] = (cpu, state, self._uid(name))
+            self._ppids[int(name)] = ppid
+        return stats
+
+    def _uid(self, pid: str) -> int | None:
+        """The user id a process runs as (its ``/proc`` entry's owner)."""
+        try:
+            return os.stat(os.path.join(self.proc, pid)).st_uid
+        except OSError:
+            return None
+
+    def _tree(self, stats) -> list[tuple[int, int, str]]:
+        """(pid, CPU ticks including reaped children, state) of this process and every process under it."""
+        children = {}
+        for pid, ppid in self._ppids.items():
+            children.setdefault(ppid, []).append(pid)
         tree, todo = [], [self.pid]
         while todo:
             pid = todo.pop()
             if pid in stats:
-                tree.append((pid, *stats[pid]))
+                tree.append((pid, *stats[pid][:2]))
             todo.extend(children.get(pid, ()))
         return tree
 
@@ -193,6 +249,11 @@ class ThreadBudget:
         Count logical CPUs (the default) rather than physical cores.
     headroom : int
         Cores an adaptive budget leaves free.
+    floor : int
+        Threads the machine's user keeps whatever the other users' load (0, the default, for none): an adaptive budget
+        is never below this less the load of the user's own other processes (the load's ``otherUsers``).
+    minMemoryGb : float, optional
+        No task starts while the machine's ``MemAvailable`` is below this, unless the run holds none.
     cores : int, optional
         The machine's cores, when not counted (:py:func:`physicalCores`, :py:func:`logicalCpus`).
     load : optional
@@ -212,6 +273,8 @@ class ThreadBudget:
         adaptive: bool = True,
         logical: bool = True,
         headroom: int = DEFAULT_HEADROOM,
+        floor: int = 0,
+        minMemoryGb: float | None = None,
         cores: int | None = None,
         load=None,
         smoothingSeconds: float = SMOOTHING_SECONDS,
@@ -224,6 +287,9 @@ class ThreadBudget:
         self.maxThreads = maxThreads
         self.adaptive = adaptive
         self.headroom = headroom
+        self.floor = int(floor)
+        self.minMemoryGb = minMemoryGb
+        self.memory = availableMemoryGb
         self.load = load if load is not None or not adaptive else ProcLoad()
         self.smoothingSeconds = smoothingSeconds
         self.sampleSeconds = sampleSeconds
@@ -231,6 +297,8 @@ class ThreadBudget:
         self.trace = trace
         self.inUse = 0
         self.others: float | None = None
+        #: The smoothed load of other user ids; None while the load does not tell them apart.
+        self.otherUsers: float | None = None
         self._sampled = None
         self._last = None
         self._logged = None
@@ -240,7 +308,9 @@ class ThreadBudget:
     def __repr__(self):
         kind = "adaptive" if self.adaptive else "fixed"
         cap = f", at most {self.maxThreads}" if self.maxThreads else ""
-        return f"<ThreadBudget {kind}, {self.cores} {'logical CPUs' if self.logical else 'cores'}{cap}>"
+        floor = f", floor {self.floor}" if self.floor else ""
+        memory = f", {self.minMemoryGb:g} GB available kept" if self.minMemoryGb else ""
+        return f"<ThreadBudget {kind}, {self.cores} {'logical CPUs' if self.logical else 'cores'}{cap}{floor}{memory}>"
 
     @classmethod
     def fromEnvironment(cls, environ=None) -> "ThreadBudget":
@@ -253,11 +323,14 @@ class ThreadBudget:
         if cpus not in ("physical", "logical"):
             raise ValueError(f"{CPUS_ENV} is physical or logical, not {cpus}")
         cap = environ.get(MAX_THREADS_ENV, "").strip()
+        memory = environ.get(MEMORY_ENV, "").strip()
         return cls(
             maxThreads=int(cap) if cap else None,
             adaptive=mode == "adaptive",
             logical=cpus == "logical",
             headroom=int(environ.get(HEADROOM_ENV) or DEFAULT_HEADROOM),
+            floor=int(environ.get(FLOOR_ENV) or 0),
+            minMemoryGb=float(memory) if memory else None,
             trace=environ.get(TRACE_ENV) or None,
         )
 
@@ -280,7 +353,12 @@ class ThreadBudget:
         # an SMT sibling's work takes a core from no one until the physical cores are all busy, so the others hold
         # at most every core
         others = min(self.others, self.cores)
-        budget = max(0, min(self.ceiling, round(self.cores - others - self.headroom)))
+        budget = self.cores - others - self.headroom
+        if self.floor:
+            # the user's own other processes count against the floor; only the other users' load can push below it
+            mine = max(0.0, others - self.otherUsers) if self.otherUsers is not None else 0.0
+            budget = max(budget, self.floor - mine)
+        budget = max(0, min(self.ceiling, round(budget)))
         self._last = budget
         # the log tells of moves worth a look (a tenth of the ceiling, at least 2); the trace has every sample
         if self._logged is None:
@@ -297,12 +375,18 @@ class ThreadBudget:
         now = self.clock()
         if self.others is None:
             self.others = self.load.initial()
+            self.otherUsers = getattr(self.load, "otherUsers", None)
         else:
             elapsed = now - self._sampled
             if elapsed < self.sampleSeconds:
                 return False
             weight = 1.0 - math.exp(-elapsed / self.smoothingSeconds)
             self.others += weight * (self.load.sample() - self.others)
+            users = getattr(self.load, "otherUsers", None)
+            if users is not None:
+                self.otherUsers = (
+                    users if self.otherUsers is None else self.otherUsers + weight * (users - self.otherUsers)
+                )
         self._sampled = now
         return True
 
@@ -311,8 +395,14 @@ class ThreadBudget:
         if not self.adaptive:
             return f"{budget} of {self.cores} {unit}, fixed"
         cap = f", cap {self.maxThreads}" if self.maxThreads and self.maxThreads < self.cores else ""
+        floor = ""
+        if self.floor:
+            users = f" ({self.otherUsers:.1f} other users')" if self.otherUsers is not None else ""
+            floor = f", floor {self.floor}{users}"
+        if self.minMemoryGb:
+            floor += f", {self.memory():.0f} GB available (starts need {self.minMemoryGb:g})"
         return (
-            f"{self.cores} {unit} - {self.others:.1f} others' load - {self.headroom} headroom{cap}; "
+            f"{self.cores} {unit} - {self.others:.1f} others' load - {self.headroom} headroom{cap}{floor}; "
             f"{self.inUse} held by this run"
         )
 
@@ -326,6 +416,8 @@ class ThreadBudget:
     def _take(self, threads: int, label: str) -> bool:
         limit = self._limit()
         if self.inUse and self.inUse + threads > limit:
+            return False
+        if self.inUse and self.minMemoryGb and self.memory() < self.minMemoryGb:
             return False
         self.inUse += threads
         self._record("start", label, threads)

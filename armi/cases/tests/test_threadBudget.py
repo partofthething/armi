@@ -13,10 +13,11 @@ from armi.cases.threadBudget import ProcLoad, ThreadBudget, physicalCores
 
 
 class FakeLoad:
-    """Other users' load, set by the test, in busy logical CPUs."""
+    """Other users' load, set by the test, in busy logical CPUs; ``otherUsers``, that of other user ids."""
 
-    def __init__(self, busy=0.0):
+    def __init__(self, busy=0.0, otherUsers=None):
         self.busy = busy
+        self.otherUsers = otherUsers
 
     def initial(self):
         return self.busy
@@ -33,8 +34,8 @@ class FakeClock:
         return self.now
 
 
-def adaptive(cores=48, busy=0.0, **options):
-    load, clock = FakeLoad(busy), FakeClock()
+def adaptive(cores=48, busy=0.0, otherUsers=None, **options):
+    load, clock = FakeLoad(busy, otherUsers), FakeClock()
     options = {"headroom": 2, "smoothingSeconds": 60.0, "sampleSeconds": 5.0, **options}
     return ThreadBudget(cores=cores, load=load, clock=clock, **options), load, clock
 
@@ -82,6 +83,49 @@ class TestArithmetic(unittest.TestCase):
         self.assertEqual(defaults.headroom, threadBudget.DEFAULT_HEADROOM)
         with self.assertRaises(ValueError):
             ThreadBudget.fromEnvironment({"ARMI_THREAD_BUDGET": "greedy"})
+
+
+class TestFloor(unittest.TestCase):
+    """A machine shared on terms: the user keeps 48 of 96 threads whatever the other users do, and more when idle."""
+
+    def budget(self, others, otherUsers):
+        budget, _, _ = adaptive(cores=96, busy=others, otherUsers=otherUsers, headroom=4, floor=48)
+        return budget.limit()
+
+    def test_anIdleMachineIsAllButTheHeadroom(self):
+        self.assertEqual(self.budget(others=0.0, otherUsers=0.0), 92)
+
+    def test_theOtherUsersCannotPushBelowTheFloor(self):
+        self.assertEqual(self.budget(others=60.0, otherUsers=60.0), 48)
+        self.assertEqual(self.budget(others=96.0, otherUsers=96.0), 48)
+
+    def test_theUsersOwnOtherProcessesCountAgainstIt(self):
+        # another of the user's runs keeps 30 busy: with the other users busy the floor's rest, idle the machine's
+        self.assertEqual(self.budget(others=90.0, otherUsers=60.0), 18)
+        self.assertEqual(self.budget(others=30.0, otherUsers=0.0), 62)
+
+    def test_withoutTheUsersApartTheFloorIsWhole(self):
+        self.assertEqual(self.budget(others=80.0, otherUsers=None), 48)
+
+    def test_noFloorIsTheIdleCapacity(self):
+        budget, _, _ = adaptive(cores=96, busy=80.0, otherUsers=80.0, headroom=4)
+        self.assertEqual(budget.limit(), 12)
+
+    def test_nothingNewStartsBelowTheMemoryFloor(self):
+        budget, _, _ = adaptive(cores=96, minMemoryGb=40.0)
+        budget.memory = lambda: 30.0
+        self.assertTrue(budget.tryAcquire(8))  # nothing of the run's running: it starts
+        self.assertFalse(budget.tryAcquire(8))
+        budget.memory = lambda: 50.0
+        self.assertTrue(budget.tryAcquire(8))
+
+    def test_fromEnvironment(self):
+        budget = ThreadBudget.fromEnvironment({"ARMI_THREAD_FLOOR": "48", "ARMI_MIN_MEMORY_GB": "40"})
+        self.assertEqual((budget.floor, budget.minMemoryGb), (48, 40.0))
+        self.assertIn("floor 48", repr(budget))
+        self.assertEqual(
+            (ThreadBudget.fromEnvironment({}).floor, ThreadBudget.fromEnvironment({}).minMemoryGb), (0, None)
+        )
 
 
 class TestFollowingTheLoad(unittest.TestCase):
@@ -315,6 +359,36 @@ class TestMeasuring(unittest.TestCase):
             # 10 s on 4 CPUs at 100 ticks a second: 4000 ticks, 3000 of them busy, 1000 of those this run's
             write(busy=3000, idle=1000, own=400, child=600)
             self.assertAlmostEqual(load.sample(), 2.0)
+
+    def test_otherUsersLeaveTheUsersOwnOut(self):
+        """Of the others' 2 CPUs, process 200 (the user's, not this run's) kept 0.5 busy: the other users, 1.5."""
+        with tempfile.TemporaryDirectory() as proc:
+
+            def write(busy, idle, own, mine):
+                with open(os.path.join(proc, "stat"), "w") as f:
+                    f.write(f"cpu  {busy} 0 0 {idle} 0 0 0 0 0 0\n")
+                    for n in range(4):
+                        f.write(f"cpu{n} 0 0 0 0 0 0 0 0 0 0\n")
+                for pid, ppid, ticks in ((100, 1, own), (200, 1, mine), (300, 1, 0)):
+                    os.makedirs(os.path.join(proc, str(pid)), exist_ok=True)
+                    with open(os.path.join(proc, str(pid), "stat"), "w") as f:
+                        fields = ["R", str(ppid)] + ["0"] * 9 + [str(ticks), "0", "0", "0"] + ["0"] * 10
+                        f.write(f"{pid} (name) {' '.join(fields)}\n")
+                with open(os.path.join(proc, "loadavg"), "w") as f:
+                    f.write("3.0 2.0 1.0 3/300 4000\n")
+
+            class Users(ProcLoad):
+                def _uid(self, pid):
+                    return 1000 if pid in ("100", "200") else 2000
+
+            write(busy=0, idle=0, own=0, mine=0)
+            load = Users(proc, pid=100)
+            load.uid = 1000
+            self.assertAlmostEqual(load.initial(), 2.0)  # 3.0 less this run's one running process
+            self.assertAlmostEqual(load.otherUsers, 1.0)  # less the user's two
+            write(busy=3000, idle=1000, own=1000, mine=500)
+            self.assertAlmostEqual(load.sample(), 2.0)
+            self.assertAlmostEqual(load.otherUsers, 1.5)
 
 
 if __name__ == "__main__":
