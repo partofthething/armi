@@ -66,6 +66,14 @@ def reportPower(case, dependencies):
     return {"power": case.cs["power"], "cycleLength": case.cs["cycleLength"]}
 
 
+def failingWithResults(case, dependencies):
+    from armi.cases.tasks import TaskFailed
+
+    with open(os.path.join(case.directory, "attempts.txt"), "a") as f:
+        f.write("run\n")
+    raise TaskFailed("the program stopped", {"stoppedAt": "step 2"})
+
+
 def reportPythonPath(case, dependencies):
     return {"pythonPath": os.environ.get("PYTHONPATH")}
 
@@ -168,6 +176,20 @@ class TestDesignSuite(unittest.TestCase):
 
 
 class TestLocalRunner(unittest.TestCase):
+    def test_aFailedTaskKeepsItsResultsAndIsNeverCached(self):
+        with TemporaryDirectoryChanger():
+            builder = toyBuilder()
+            builder.addSweep(Sweep.axis(Power(p) for p in (1.0e6,)))
+            suite = builder.buildSuite(namingFunc=nameByIndex, task=f"{__name__}:failingWithResults")
+            first = suite.run(LocalRunner(maxWorkers=1, timeout=120))["toy0"]
+            self.assertEqual(first["status"], "failed")
+            self.assertEqual(first["results"], {"stoppedAt": "step 2"})
+            self.assertIn("the program stopped", first["error"])
+            again = suite.run(LocalRunner(maxWorkers=1, timeout=120))["toy0"]
+            self.assertNotEqual(again["outcome"], "cached")
+            with open(os.path.join(next(iter(suite)).directory, "attempts.txt")) as f:
+                self.assertEqual(f.read().count("run"), 2, "a failed case runs again")
+
     def test_aTaskDoesNotPassTheRunnersPythonPathOn(self):
         with TemporaryDirectoryChanger():
             builder = toyBuilder()

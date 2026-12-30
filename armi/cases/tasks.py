@@ -12,6 +12,10 @@ directories of the cases it depends on::
 and returns a JSON-serializable dict of results. Scalars there land in
 :py:meth:`~armi.cases.suite.CaseSuite.resultsTable`.
 
+A task whose calculation failed raises; a task that has results to keep all the same (what the program it ran
+printed before it stopped, say) raises :py:class:`TaskFailed` with them. Either way the case is recorded as failed,
+is never served from the cache, and runs again next time.
+
 A task need not run the whole operator loop. Screening sweeps usually want one cheap calculation per case (a single
 state at zero burnup, say), and a task can do exactly that while reusing the case's settings and blueprints.
 """
@@ -22,6 +26,14 @@ from typing import Any
 
 #: The task of a case with no task of its own: the full ARMI operator loop.
 DEFAULT_TASK = "armi.cases.tasks:runOperator"
+
+
+class TaskFailed(RuntimeError):
+    """A task's calculation failed, with the results it has nonetheless: the case is recorded failed, with them."""
+
+    def __init__(self, message: str, results: dict | None = None):
+        super().__init__(message)
+        self.results = results or {}
 
 
 def runOperator(case, dependencies: dict[str, str]) -> dict:
