@@ -117,6 +117,12 @@ class TestLocalLaunches(unittest.TestCase):
         self.assertEqual(first.status()["exitCode"], 3)
         self.assertNotIn("ran", second.log())
 
+    def test_aCommandThatCannotStartIsAFailedLaunch(self):
+        launch = launches.launch(self.host, "nothing", ["no-such-command-here"], freezeCode=False)
+        status = _until(launch, ("done", "failed"))
+        self.assertEqual(status["state"], "failed")
+        self.assertIn("no-such-command-here", status["reason"])
+
     def test_aStoppedLaunchStopsItsCommand(self):
         launch = self.launch("long", "sleep 60")
         _until(launch, ("running",))

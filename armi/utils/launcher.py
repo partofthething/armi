@@ -339,15 +339,22 @@ def run(directory: str) -> int:
     with open(os.path.join(directory, LOG_FILE), "a") as log:
         log.write(f"=== {now()} {' '.join(job['argv'])} (in {cwd})\n")
         log.flush()
-        child = subprocess.Popen(
-            job["argv"],
-            cwd=cwd,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
+        try:
+            child = subprocess.Popen(
+                job["argv"],
+                cwd=cwd,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        except OSError as error:
+            # a command that cannot start (not found, not executable, no such directory) is a failed launch, not
+            # one left waiting for good
+            log.write(f"=== {now()} could not start: {error}\n")
+            writeStatus(directory, state="failed", finished=now(), reason=f"could not start: {error}")
+            return 1
         writeStatus(directory, state="running", pid=child.pid, started=now())
         stopped, beats = False, 0
         while True:
