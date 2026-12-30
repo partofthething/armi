@@ -75,6 +75,10 @@ OUT_OF_MEMORY = -1003
 #: What :py:class:`SshRunner` returns when copying a command's directory to or from the host, or starting the command
 #: there, failed (the host refused the connection, say): the command may not have run, and a retry may well succeed.
 UNREACHABLE = -1004
+#: The file in a remote run's directory that holds its command's exit code, so a run outlives a lost connection.
+EXIT_FILE = ".armi-exit"
+#: The exit code ssh gives when the connection itself fails.
+SSH_FAILED = 255
 
 
 def _timedOut(returnCode: int, timeout: float | None, elapsed: float | None) -> bool:
@@ -864,8 +868,11 @@ class SshRunner(SuiteRunner):
                 "export PYTHONPATH=" + shlex.quote(os.pathsep.join(self.pythonPath)) + '"${PYTHONPATH:+:$PYTHONPATH}"'
             )
         steps.append(command)
+        # The command's own exit code is kept on the host: ssh's 255 for a lost connection is not the command's.
+        exitFile = shlex.quote(f"{remote}/{EXIT_FILE}")
+        script = f"rm -f {exitFile}; " + " && ".join(steps) + f"; code=$?; echo $code > {exitFile}; exit $code"
         try:
-            return self._runThere(directory, remote, " && ".join(steps), timeout)
+            return self._runThere(directory, remote, script, timeout)
         except subprocess.CalledProcessError as error:
             runLog.warning(f"{self.host} could not run {argv[0]} in {directory}: {error}")
             return UNREACHABLE
@@ -895,6 +902,7 @@ class SshRunner(SuiteRunner):
                 self._rsync(f"{self.host}:{remote}/", directory + "/", check=False, quiet=True, options=exclude)
         elapsed = time.monotonic() - start
         self._rsync(f"{self.host}:{remote}/", directory + "/", options=exclude)
+        returnCode = _commandExit(directory, returnCode)
         return TIMED_OUT if _timedOut(returnCode, timeout, elapsed) else returnCode
 
     def linksToCopy(self, directory: str) -> list[str]:
@@ -1351,6 +1359,26 @@ def linkProducts(source: str, destination: str, patterns: Sequence[str]) -> list
             os.symlink(os.path.relpath(path, destination), link)
             links.append(link)
     return links
+
+
+def _commandExit(directory: str, sshCode: int) -> int:
+    """
+    The exit code of a command run over ssh: ssh's own, unless ssh failed (a connection lost to a suspended client,
+    say) after the command finished on the host and left its exit code in ``directory`` (copied back).
+    """
+    path = os.path.join(directory, EXIT_FILE)
+    try:
+        with open(path) as f:
+            recorded = int(f.read().strip())
+    except (OSError, ValueError):
+        return sshCode
+    finally:
+        if os.path.exists(path):
+            os.remove(path)
+    if sshCode == SSH_FAILED and recorded != SSH_FAILED:
+        runLog.warning(f"ssh lost its connection to a run in {directory}; the command itself exited {recorded}")
+        return recorded
+    return sshCode
 
 
 def inputsOnDiskMatch(case) -> bool:
