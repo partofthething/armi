@@ -248,7 +248,9 @@ class SuiteRunner:
         cases = [c for c in suite if c.enabled]
         jobs = {}
         for case in cases:
-            if not os.path.exists(case.cs.path):
+            if not os.path.exists(case.cs.path) or not inputsOnDiskMatch(case):
+                # A case changed since its inputs were written would otherwise run its old inputs, and its result
+                # would stand under its old hash: write what the case says now.
                 case.writeInputs(sourceDir=suite.cs.inputDirectory)
             directory = os.path.abspath(case.directory)
             jobs[case] = Job(
@@ -1334,14 +1336,55 @@ def linkProducts(source: str, destination: str, patterns: Sequence[str]) -> list
     return links
 
 
+def inputsOnDiskMatch(case) -> bool:
+    """
+    Whether a case's settings and blueprints files say what the case says: the same given settings, compared as
+    written (the loading file and the code versions aside, which writing a case renames and stamps), the same
+    independent variables, and the same blueprints, compared as they would be written.
+    """
+    import io
+
+    from armi import settings
+    from armi.cases.case import Case
+    from armi.reactor import blueprints
+    from armi.settings.fwSettings.globalSettings import CONF_LOADING_FILE, CONF_VERSIONS
+
+    onDisk = settings.Settings(case.cs.path)
+    skip = {CONF_LOADING_FILE, CONF_VERSIONS, "independentVariables"}  # versions: the writer stamps them
+
+    def given(cs):
+        return {name: s.dump() for name, s in cs.items() if s.isGiven() and name not in skip}
+
+    if given(onDisk) != given(case.cs):
+        return False
+    if Case(onDisk).independentVariables != case.independentVariables:
+        return False
+    if case._bp is None:
+        return True  # the case reads its blueprints from the file it names
+    if not os.path.isfile(os.path.join(onDisk.inputDirectory, onDisk[CONF_LOADING_FILE])):
+        return False
+
+    def dumped(bp):
+        stream = io.StringIO()
+        blueprints.Blueprints.dump(bp, stream)
+        return stream.getvalue()
+
+    return dumped(blueprints.loadFromCs(onDisk, roundTrip=True)) == dumped(case.bp)
+
+
 def _inputFiles(case) -> list[str]:
-    """The settings, blueprints and any extra input files of a case, as absolute paths."""
+    """
+    The settings, blueprints and any extra input files of a case, as absolute paths: the blueprints the settings file
+    on disk names, which the job runs (a case that was not written again may still name its source's).
+    """
+    from armi import settings
     from armi.settings.fwSettings.globalSettings import CONF_LOADING_FILE
 
     paths = {os.path.abspath(case.cs.path)}
-    loadingFile = case.cs[CONF_LOADING_FILE]
+    cs = settings.Settings(case.cs.path) if os.path.isfile(case.cs.path) else case.cs
+    loadingFile = cs[CONF_LOADING_FILE]
     if loadingFile:
-        paths.add(os.path.abspath(os.path.join(case.cs.inputDirectory, loadingFile)))
+        paths.add(os.path.abspath(os.path.join(cs.inputDirectory, loadingFile)))
     paths.update(os.path.abspath(p) for p in case.extraInputFiles)
     return sorted(p for p in paths if os.path.isfile(p))
 
