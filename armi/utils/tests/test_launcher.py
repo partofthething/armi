@@ -149,8 +149,11 @@ class TestDiskCheck(unittest.TestCase):
         self.launchDir("b", "running", 30, writtenGB=40)  # past its estimate: none
         self.launchDir("c", "done", 500)
         self.launchDir("d", "running", 500, path="/nonexistent-elsewhere")  # another filesystem (/)
+        unset = self.launchDir("e", "running", 5)  # no disk path: it writes in its own directory
+        with open(os.path.join(unset, launcher.JOB_FILE), "w") as f:
+            json.dump({"name": "e", "disk": {"estimateGB": 5, "path": None}}, f)
         device = os.stat(self.td.name).st_dev
-        expected = 50 + (500 if os.stat("/").st_dev == device else 0)
+        expected = 50 + 5 + (500 if os.stat("/").st_dev == device else 0)
         self.assertEqual(launcher.stillToWrite(self.root, device), expected)
         with self.free(250 + expected - 50):
             self.assertIsNone(launcher.diskCheck(self.td.name, 100, 100, launchesRoot=self.root))
