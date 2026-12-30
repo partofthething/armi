@@ -164,14 +164,57 @@ _makingGuard = threading.Lock()
 _roomGuard = threading.Lock()
 
 
+#: Where a machine keeps the digests it has computed, so that each version of a file is hashed once per machine
+#: rather than once per process (``ARMI_DIGEST_CACHE`` moves it; empty turns it off). Each record is a small file
+#: named for the path, holding the version it was taken of (device, inode, size, mtime) and the digest.
+DIGEST_CACHE_VARIABLE = "ARMI_DIGEST_CACHE"
+
+
+def _digestCache() -> str:
+    default = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.join(os.path.expanduser("~"), ".cache")), "armi")
+    return os.environ.get(DIGEST_CACHE_VARIABLE, os.path.join(default, "digests"))
+
+
+def _hostDigest(path: str, version: str) -> tuple[str, str | None]:
+    """The record file of ``path`` in the machine's digest cache, and the digest it holds for ``version``, if any."""
+    root = _digestCache()
+    if not root:
+        return "", None
+    name = hashlib.sha256(path.encode()).hexdigest()
+    record = os.path.join(root, name[:2], name)
+    try:
+        with open(record) as f:
+            heldVersion, digest = f.read().split()
+    except (OSError, ValueError):
+        return record, None
+    return record, digest if heldVersion == version else None
+
+
 @functools.cache
 def _digest(path: str, size: int, mtime_ns: int) -> str:
-    """SHA-256 of a file's contents, once per version of the file (its size and mtime) per process."""
+    """
+    SHA-256 of a file's contents, once per version of the file (its size and mtime) per process, and once per machine
+    through its digest cache (:py:func:`_hostDigest`): a version is the file's device, inode, size and mtime, so a file
+    rewritten in place, replaced or moved is hashed again.
+    """
+    stat = os.stat(path)
+    version = f"{stat.st_dev}:{stat.st_ino}:{size}:{mtime_ns}"
+    record, held = _hostDigest(path, version)
+    if held is not None:
+        return held
     digest = hashlib.sha256()
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             digest.update(chunk)
-    return digest.hexdigest()
+    value = digest.hexdigest()
+    if record:
+        with contextlib.suppress(OSError):
+            os.makedirs(os.path.dirname(record), exist_ok=True)
+            temporary = f"{record}.{os.getpid()}.{threading.get_ident()}"
+            with open(temporary, "w") as f:
+                f.write(f"{version} {value}")
+            os.replace(temporary, record)
+    return value
 
 
 @functools.cache

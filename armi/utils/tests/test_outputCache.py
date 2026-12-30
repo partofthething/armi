@@ -35,12 +35,46 @@ def write(path, text):
     return os.path.abspath(path)
 
 
+class TestHostDigests(unittest.TestCase):
+    """A file's digest is taken once per machine: a later process reads it from the machine's record."""
+
+    def setUp(self):
+        self.td = TemporaryDirectoryChanger()
+        self.td.__enter__()
+        self.addCleanup(self.td.__exit__, None, None, None)
+        environment = mock.patch.dict(os.environ, {outputCache.DIGEST_CACHE_VARIABLE: os.path.abspath("digests")})
+        environment.start()
+        self.addCleanup(environment.stop)
+        outputCache._digest.cache_clear()
+        self.addCleanup(outputCache._digest.cache_clear)
+
+    def test_aSecondProcessReadsTheDigestAndARewriteHashesAgain(self):
+        path = write("big.out", "a large output")
+        first = outputCache.fileDigest(path)
+        outputCache._digest.cache_clear()  # another process, in effect
+        with mock.patch.object(outputCache.hashlib, "sha256", wraps=outputCache.hashlib.sha256) as sha:
+            self.assertEqual(outputCache.fileDigest(path), first)
+            self.assertFalse([c for c in sha.call_args_list if c.args == ()])  # no file hashed
+        os.remove(path)
+        write(path, "another output")  # a new file at the same path
+        outputCache._digest.cache_clear()
+        self.assertNotEqual(outputCache.fileDigest(path), first)
+
+    def test_offWithAnEmptyCache(self):
+        with mock.patch.dict(os.environ, {outputCache.DIGEST_CACHE_VARIABLE: ""}):
+            outputCache.fileDigest(write("small.out", "x"))
+        self.assertFalse(os.path.exists("digests"))
+
+
 class TestOutputCache(unittest.TestCase):
     def setUp(self):
         self.td = TemporaryDirectoryChanger()
         self.td.__enter__()
         # these tests are not about the free-space floor, which a small test disk would be under
-        self.environment = mock.patch.dict(os.environ, {outputCache.MIN_FREE_GB_VARIABLE: "0"})
+        self.environment = mock.patch.dict(
+            os.environ,
+            {outputCache.MIN_FREE_GB_VARIABLE: "0", outputCache.DIGEST_CACHE_VARIABLE: os.path.abspath("digests")},
+        )
         self.environment.start()
         self.addCleanup(self.environment.stop)
         self.cache = OutputCache("cache")
