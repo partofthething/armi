@@ -55,6 +55,61 @@ REGROUPS = (
 )
 
 
+#: A process that starts one in a session of its own, as a case worker starts its task, which starts another in a
+#: session of its own, as the task starts a code; it says the pids of both and sleeps.
+NESTS = (
+    "import subprocess, sys, time; "
+    "inner = 'import subprocess, sys, time; "
+    'p = subprocess.Popen([sys.executable, \\"-c\\", \\"import time; time.sleep(60)\\"], start_new_session=True); '
+    "print(p.pid, flush=True); time.sleep(60)'; "
+    "p = subprocess.Popen([sys.executable, '-c', inner], stdout=subprocess.PIPE, text=True, start_new_session=True); "
+    "print(p.pid, p.stdout.readline().strip(), flush=True); time.sleep(60)"
+)
+
+
+@unittest.skipUnless(os.path.isdir("/proc/self"), "needs /proc to see a session")
+class TestKillNestedSessions(unittest.TestCase):
+    """Stopping a launch stops what its command started in sessions of their own, and nothing outside it."""
+
+    def setUp(self):
+        self.outsider = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+        self.child = subprocess.Popen(
+            [sys.executable, "-c", NESTS], stdout=subprocess.PIPE, text=True, start_new_session=True
+        )
+        self.nested = [int(p) for p in self.child.stdout.readline().split()]
+        self.addCleanup(self.child.stdout.close)
+
+    def tearDown(self):
+        for pid in (*self.nested, self.child.pid, self.outsider.pid):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+        self.child.wait()
+        self.outsider.wait()
+
+    def test_theTreeHoldsTheNestedSessions(self):
+        self.assertEqual(len(self.nested), 2)
+        for pid in self.nested:
+            self.assertEqual(os.getsid(pid), pid)  # each leads a session of its own
+        members = set(launcher.treeMembers(self.child.pid))
+        self.assertEqual(members, {self.child.pid, *self.nested})
+        self.assertNotIn(self.outsider.pid, members)
+
+    def test_aStopEndsTheNestedSessionsAndNothingElse(self):
+        self.assertEqual(launcher.killGroup(self.child), [])
+        for pid in self.nested:
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)  # reaped by init once its parent went
+        self.assertIsNone(self.outsider.poll())
+
+    def test_aSessionWhoseLeaderEndedIsStillFollowed(self):
+        sessions = {self.child.pid}
+        launcher.treeMembers(self.child.pid, sessions)
+        self.assertEqual(sessions, {self.child.pid, *self.nested})
+        os.kill(self.nested[0], signal.SIGKILL)  # the worker goes first; its task's code is handed to init
+        time.sleep(0.5)
+        self.assertIn(self.nested[1], launcher.treeMembers(self.child.pid, sessions))
+
+
 @unittest.skipUnless(os.path.isdir("/proc/self"), "needs /proc to see a session")
 class TestKillGroup(unittest.TestCase):
     """Stopping a session stops what moved to a process group of its own, and says what is left."""

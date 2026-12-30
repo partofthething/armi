@@ -134,9 +134,13 @@ class Launch:
         return f"<Launch {self.name} on {self.host.name}>"
 
     def status(self) -> dict:
-        """The launch's status file: ``{"state": ...}``, or ``{"state": "unknown"}`` before it has written one."""
-        text = self._shell.read(os.path.join(self.directory, launcher.STATUS_FILE))
-        return json.loads(text) if text else {"state": "unknown"}
+        """
+        The launch's status as it stands (:py:func:`assessed`): its status file, ``dead`` or ``stale`` if the
+        launcher is gone, or ``{"state": "unknown"}`` before it has written one.
+        """
+        quoted = shlex.quote(self.directory)
+        out = self._shell.run(f"cd {quoted} 2>/dev/null && {{ {_PROBE}; _probe .; }} || true", capture=True)
+        return _parseProbe(out).get(".", {"state": "unknown"})
 
     def job(self) -> dict | None:
         text = self._shell.read(os.path.join(self.directory, launcher.JOB_FILE))
@@ -152,7 +156,7 @@ class Launch:
 
     def wait(self, pollSeconds: float = 300.0) -> dict:
         """Wait for the launch to finish; its final status."""
-        while (status := self.status())["state"] not in launcher.FINISHED:
+        while (status := self.status())["state"] not in (*launcher.FINISHED, "dead"):
             time.sleep(pollSeconds)
         return status
 
@@ -356,23 +360,75 @@ def _checkDisk(shell: _Shell, host: Host, directory: str, job: dict) -> None:
         raise Refused(f"{job['name']} refused on {host.name}: {' '.join(out[:-1]) or 'the disk check failed'}")
 
 
+#: The states of a launch not yet finished, by its record.
+ACTIVE = ("waiting", "building", "running")
+#: A launch active by its record whose last heartbeat (or start) is older than this, in seconds, is ``stale``.
+STALE_SECONDS = float(os.environ.get("ARMI_LAUNCH_STALE_SECONDS") or 1800)
+
+#: Shell: ``_probe <launch dir>`` prints the host's name and clock, then the launch's name, whether its launcher's
+#: pid is alive on the host (``/proc`` sees everyone's processes), and its status file on one line.
+_PROBE = (
+    'printf "#\\t%s\\t%s\\n" "$(uname -n)" "$(date +%s)"; '
+    '_probe() { f="$1/' + launcher.STATUS_FILE + '"; '
+    'pid=$(sed -n \'s/.*"launcherPid": *\\([0-9][0-9]*\\).*/\\1/p\' "$f" 2>/dev/null | head -n 1); '
+    'a=0; [ -n "$pid" ] && [ -d "/proc/$pid" ] && a=1; '
+    'printf "%s\\t%s\\t" "${1%/}" "$a"; cat "$f" 2>/dev/null | tr -d "\\n"; echo; }'
+)
+
+
+def _parseProbe(out: str) -> dict[str, dict]:
+    hostName, hostClock, statuses = None, None, {}
+    for line in out.splitlines():
+        if line.startswith("#\t"):
+            _, hostName, clock = line.split("\t")
+            hostClock = float(clock)
+            continue
+        name, _, rest = line.partition("\t")
+        alive, _, text = rest.partition("\t")
+        try:
+            status = json.loads(text) if text.strip() else {"state": "unknown"}
+        except ValueError:
+            status = {"state": "unreadable"}
+        statuses[name] = assessed(status, hostName=hostName, launcherAlive=alive == "1", hostClock=hostClock)
+    return statuses
+
+
+def _epoch(stamp: str | None) -> float | None:
+    try:
+        return datetime.datetime.fromisoformat(stamp).timestamp() if stamp else None
+    except ValueError:
+        return None
+
+
+def assessed(status: dict, hostName: str | None, launcherAlive: bool, hostClock: float | None) -> dict:
+    """
+    A launch's status as it stands, read from its record and its host; the record itself is never changed.
+
+    A record still ``waiting``, ``building`` or ``running`` whose launcher's process is gone from the host it ran on
+    is ``dead`` (a launcher that crashed, or a host that rebooted); one whose last heartbeat, or start, is older than
+    :py:data:`STALE_SECONDS` by the host's clock is ``stale`` (a launcher hung, a pid reused, or a record from another
+    host's name). Either keeps the state its record says in ``recordedState``.
+    """
+    state = status.get("state")
+    if state not in ACTIVE:
+        return status
+    if status.get("launcherPid") and status.get("host") == hostName and not launcherAlive:
+        return dict(status, state="dead", recordedState=state)
+    last = max(
+        (t for t in map(_epoch, (status.get("heartbeat"), status.get("started"), status.get("submitted"))) if t),
+        default=None,
+    )
+    if last is not None and hostClock is not None and hostClock - last > STALE_SECONDS:
+        return dict(status, state="stale", recordedState=state)
+    return status
+
+
 def launches(host: Host) -> dict[str, dict]:
-    """Every launch on a host, with its status, by name."""
+    """Every launch on a host, with its status as it stands (:py:func:`assessed`), by name."""
     shell = _Shell(host)
     root = os.path.join(_root(shell), "launches")
-    script = (
-        f"cd {shlex.quote(root)} 2>/dev/null || exit 0; "
-        'for d in */; do printf "%s\\t" "${d%/}"; '
-        f'cat "${{d}}{launcher.STATUS_FILE}" 2>/dev/null | tr -d "\\n"; echo; done'
-    )
-    out = {}
-    for line in shell.run(script, capture=True).splitlines():
-        name, _, text = line.partition("\t")
-        try:
-            out[name] = json.loads(text) if text.strip() else {"state": "unknown"}
-        except ValueError:
-            out[name] = {"state": "unreadable"}
-    return out
+    script = f'cd {shlex.quote(root)} 2>/dev/null || exit 0; {_PROBE}; for d in */; do _probe "${{d%/}}"; done'
+    return _parseProbe(shell.run(script, capture=True))
 
 
 def _inputFiles(path: str) -> list[str] | None:
