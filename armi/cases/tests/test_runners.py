@@ -66,6 +66,10 @@ def reportPower(case, dependencies):
     return {"power": case.cs["power"], "cycleLength": case.cs["cycleLength"]}
 
 
+def reportPythonPath(case, dependencies):
+    return {"pythonPath": os.environ.get("PYTHONPATH")}
+
+
 def sumDependencies(case, dependencies):
     total = 0.0
     for directory in dependencies.values():
@@ -164,6 +168,15 @@ class TestDesignSuite(unittest.TestCase):
 
 
 class TestLocalRunner(unittest.TestCase):
+    def test_aTaskDoesNotPassTheRunnersPythonPathOn(self):
+        with TemporaryDirectoryChanger():
+            builder = toyBuilder()
+            builder.addSweep(Sweep.axis(Power(p) for p in (1.0e6,)))
+            suite = builder.buildSuite(namingFunc=nameByIndex, task=f"{__name__}:reportPythonPath")
+            results = suite.run(LocalRunner(maxWorkers=1, timeout=120))
+            self.assertEqual(results["toy0"]["status"], "ok", results["toy0"])
+            self.assertIsNone(results["toy0"]["results"]["pythonPath"], "a program the task starts gets none")
+
     def test_runCacheAndTable(self):
         with TemporaryDirectoryChanger():
             builder = toyBuilder()
@@ -595,7 +608,7 @@ class TestSlurmRunner(unittest.TestCase):
                 os.makedirs(os.path.join("run", name))
                 with open(os.path.join("run", name, "deck.in"), "w") as f:
                     f.write(f"deck {name}\n")
-            runner = SlurmRunner(maxWorkers=2, setup="export GREETING=hi", cpusPerJob=3, pythonPath=["/somewhere"])
+            runner = SlurmRunner(maxWorkers=2, setup="export GREETING=hi", cpusPerJob=3)
             submitted = []
             with mock.patch.object(SlurmRunner, "_sbatch", fakeSbatch(submitted)):
                 code = runner.runCommand(
@@ -607,7 +620,7 @@ class TestSlurmRunner(unittest.TestCase):
                 with open(os.path.join("run", "a", SlurmRunner.SCRIPT_FILE)) as f:
                     script = f.read()
                 self.assertIn("timeout -k 10 60 sh -c", script)
-                self.assertIn("export PYTHONPATH=/somewhere", script)
+                self.assertNotIn("PYTHONPATH", script)
 
                 codes = runner.runCommands(
                     [

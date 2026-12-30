@@ -775,8 +775,6 @@ class SshRunner(SuiteRunner):
         The interpreter to run on the host.
     setup : str, optional
         Bash commands run before each command, e.g. ``"source ~/project/env.sh"``.
-    pythonPath : list of str, optional
-        Remote directories to put on ``PYTHONPATH`` (e.g. where the task's module lives).
     localRoot : str, optional
         Local directory mirrored to ``remoteRoot``. For a suite it defaults to the deepest directory holding every
         case; for bare commands, to each directory's parent.
@@ -806,7 +804,6 @@ class SshRunner(SuiteRunner):
         remoteRoot: str,
         python: str = "python3",
         setup: str | None = None,
-        pythonPath: list[str] | None = None,
         localRoot: str | None = None,
         maxWorkers: int = 1,
         timeout=None,
@@ -823,7 +820,6 @@ class SshRunner(SuiteRunner):
         self.remoteRoot = remoteRoot
         self.python = python
         self.setup = setup
-        self.pythonPath = pythonPath or []
         self.localRoot = localRoot
         self.syncEvery = syncEvery
         self.sshOptions = [os.path.expanduser(o) for o in sshOptions]
@@ -863,10 +859,6 @@ class SshRunner(SuiteRunner):
         steps = [f"cd {shlex.quote(remote)}"]
         if self.setup:
             steps.append(self.setup)
-        if self.pythonPath:
-            steps.append(
-                "export PYTHONPATH=" + shlex.quote(os.pathsep.join(self.pythonPath)) + '"${PYTHONPATH:+:$PYTHONPATH}"'
-            )
         steps.append(command)
         # The command's own exit code is kept on the host: ssh's 255 for a lost connection is not the command's.
         exitFile = shlex.quote(f"{remote}/{EXIT_FILE}")
@@ -1007,9 +999,6 @@ class SlurmRunner(SuiteRunner):
         available there.
     setup : str, optional
         Bash commands run before each command, e.g. ``"module load openmpi && source ~/venv/bin/activate"``.
-    pythonPath : list of str, optional
-        Directories to put on ``PYTHONPATH`` for each command. Defaults to this ``sys.path``, as for
-        :py:class:`LocalRunner`.
     cpusPerJob : int
         ``--cpus-per-task`` for each job, also passed to its codes as ``OMP_NUM_THREADS``.
     walltime : float, optional
@@ -1031,7 +1020,6 @@ class SlurmRunner(SuiteRunner):
         rerun=False,
         python: str | None = None,
         setup: str | None = None,
-        pythonPath: list[str] | None = None,
         cpusPerJob: int = 1,
         walltime: float | None = None,
         sbatchArgs: Sequence[str] = (),
@@ -1040,7 +1028,6 @@ class SlurmRunner(SuiteRunner):
         super().__init__(maxWorkers, timeout, rerun)
         self.python = python or sys.executable
         self.setup = setup
-        self.pythonPath = [p for p in sys.path if p] if pythonPath is None else list(pythonPath)
         self.cpusPerJob = cpusPerJob
         self.walltime = walltime
         self.sbatchArgs = list(sbatchArgs)
@@ -1059,10 +1046,6 @@ class SlurmRunner(SuiteRunner):
         if self.setup:
             lines.append(self.setup)
         lines.append(f"export OMP_NUM_THREADS={self.cpusPerJob}")
-        if self.pythonPath:
-            lines.append(
-                "export PYTHONPATH=" + shlex.quote(os.pathsep.join(self.pythonPath)) + '"${PYTHONPATH:+:$PYTHONPATH}"'
-            )
         # record the command's elapsed seconds next to its exit code, so _exitCode can tell a
         # timeout's SIGKILL (137 after the limit) from an OOM kill (137 well before it). bash
         # resets SECONDS at script start, so __t0 brackets just the command.
