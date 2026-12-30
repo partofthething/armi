@@ -783,9 +783,9 @@ class SshRunner(SuiteRunner):
         More ``ssh`` options, for rsync's connections too, e.g. ``["-F", "~/.ssh/cluster-config"]``.
     connect : str, optional
         A local bash command that makes ``ssh`` to the host work, run before connecting when it has not run for
-        ``connectEvery`` seconds: refreshing a short-lived SSH certificate, say.
+        ``connectEvery`` seconds: refreshing a short-lived SSH certificate, say. It runs only when ``ssh`` fails.
     connectEvery : float
-        Seconds a ``connect`` lasts.
+        Seconds a working connection is trusted before ``ssh`` is tried again.
     sharedPaths : list of str, optional
         Directories the host has at the same paths as here (a nuclear data library, a code build). A symbolic link in a
         command's directory (a large data file a :py:class:`~armi.physics.executers.CodeRun` links rather than copies)
@@ -918,16 +918,33 @@ class SshRunner(SuiteRunner):
         self._ssh(f"touch {shlex.quote(remote)}")
 
     def ensureConnected(self) -> None:
-        """Run ``connect`` if it has not run within ``connectEvery`` seconds."""
+        """
+        Make sure ``ssh`` to the host works, running ``connect`` only when it does not.
+
+        A working connection is trusted for ``connectEvery`` seconds. After that ``ssh`` is tried again, and
+        ``connect`` runs only if the try fails, so a credential that is still valid is never refreshed.
+        """
         if not self.connect:
             return
         with self._connectLock:
             if self._connected is not None and time.monotonic() - self._connected < self.connectEvery:
                 return
-            subprocess.run(
-                ["bash", "-c", self.connect], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL
-            )
+            if not self._reachable():
+                subprocess.run(
+                    ["bash", "-c", self.connect], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL
+                )
             self._connected = time.monotonic()
+
+    def _reachable(self) -> bool:
+        """Whether a short ``ssh`` to the host succeeds as things stand."""
+        probe = [*self.sshCommand(), "-o", "ConnectTimeout=15", self.host, "true"]
+        try:
+            result = subprocess.run(
+                probe, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30
+            )
+        except subprocess.TimeoutExpired:
+            return False
+        return result.returncode == 0
 
     def sshCommand(self) -> list[str]:
         """``ssh`` with this runner's options, before the host."""

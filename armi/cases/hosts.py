@@ -8,7 +8,7 @@ file names them (:py:func:`loadHosts`), so a run is sent to a machine by name::
     big-vm:
       address: me@compute.example.org
       sshOptions: [-F, ~/.ssh/big-vm]
-      connect: refresh-my-ssh-certificate compute # run before connecting, at most every connectEvery seconds
+      connect: refresh-my-ssh-certificate compute # run only when ssh to it fails (checked every connectEvery s)
       root: /home/me/armi-runs                       # launches and frozen code go under it
       python: python3                                # the interpreter there
       setup: source ~/env.sh                         # bash run before every command there

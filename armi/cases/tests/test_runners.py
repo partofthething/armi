@@ -804,13 +804,34 @@ class TestSshRunnerFollowing(unittest.TestCase):
             run.call_args.args[0], ["rsync", "-a", "-e", "ssh -o BatchMode=yes -F /cfg", "a/", "me@host:b/"]
         )
 
-    def test_connectRunsOnceAWhile(self):
-        runner = SshRunner("me@host", "/remote/root", connect="refresh-cert", connectEvery=3600)
-        with mock.patch("subprocess.run") as run:
-            runner._ssh("true")
-            runner._ssh("true")
-        connects = [c for c in run.call_args_list if c.args[0] == ["bash", "-c", "refresh-cert"]]
-        self.assertEqual(len(connects), 1)
+    def test_connectRunsOnlyWhenSshFails(self):
+        def connects(probeCode):
+            runner = SshRunner("me@host", "/remote/root", connect="refresh-cert", connectEvery=3600)
+            with mock.patch("subprocess.run", return_value=mock.Mock(returncode=probeCode)) as run:
+                runner._ssh("true")
+                runner._ssh("true")
+            calls = [c.args[0] for c in run.call_args_list]
+            probes = [c for c in calls if c[-1] == "true" and "ConnectTimeout=15" in c]
+            self.assertEqual(len(probes), 1)  # a working connection is trusted for connectEvery
+            return calls.count(["bash", "-c", "refresh-cert"])
+
+        self.assertEqual(connects(0), 0)
+        self.assertEqual(connects(255), 1)
+
+    def test_connectAfterAProbeTimesOut(self):
+        runner = SshRunner("me@host", "/remote/root", connect="refresh-cert")
+
+        def run(args, **kwargs):
+            if "ConnectTimeout=15" in args:
+                raise subprocess.TimeoutExpired(args, 30)
+            return mock.Mock(returncode=0)
+
+        with mock.patch("subprocess.run", side_effect=run) as patched:
+            runner.ensureConnected()
+        self.assertIn(
+            mock.call(["bash", "-c", "refresh-cert"], check=True, stdin=mock.ANY, stdout=mock.ANY),
+            patched.call_args_list,
+        )
 
     def test_stopIsAFileOnTheHost(self):
         runner = SshRunner("me@host", "/remote/root")
