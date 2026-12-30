@@ -673,9 +673,45 @@ class TestSshRunner(unittest.TestCase):
         self.assertEqual(sent[1], ("rsync", "/local/root/run/c1/", "me@host:/remote/root/run/c1/"))
         self.assertEqual(
             sent[2],
-            "bash -c 'cd /remote/root/run/c1 && source env.sh && timeout -k 10 60 solver < case.inp > case.out 2>&1'",
+            "bash -c 'rm -f /remote/root/run/c1/.armi-exit; cd /remote/root/run/c1 && source env.sh && "
+            "timeout -k 10 60 solver < case.inp > case.out 2>&1; code=$?; "
+            "echo $code > /remote/root/run/c1/.armi-exit; exit $code'",
         )
         self.assertEqual(sent[3], ("rsync", "me@host:/remote/root/run/c1/", "/local/root/run/c1/"))
+
+
+class TestSshRunnerLostConnection(unittest.TestCase):
+    def _run(self, sshCode, recorded):
+        with TemporaryDirectoryChanger() as here:
+            directory = os.path.join(here.destination, "c1")
+            os.makedirs(directory)
+            runner = SshRunner("me@host", "/remote/root")
+            runner.localRoot = here.destination
+
+            def copyBack(source, destination, **kw):
+                if source.startswith("me@host:") and recorded is not None and not kw.get("quiet"):
+                    pathlib.Path(directory, runners.EXIT_FILE).write_text(f"{recorded}\n")
+
+            process = mock.Mock(wait=mock.Mock(return_value=sshCode))
+            with (
+                mock.patch.object(SshRunner, "_ssh", return_value=0),
+                mock.patch.object(SshRunner, "_sshStart", return_value=process),
+                mock.patch.object(SshRunner, "_rsync", side_effect=copyBack),
+            ):
+                code = runner.runCommand(directory, ["solver"])
+            self.assertFalse(os.path.exists(os.path.join(directory, runners.EXIT_FILE)), "the record does not stay")
+            return code
+
+    def test_aRunThatFinishedThroughALostConnectionKeepsItsExitCode(self):
+        self.assertEqual(self._run(255, 0), 0)
+        self.assertEqual(self._run(255, 3), 3)
+
+    def test_aLostConnectionWithNoRecordIsSshsFailure(self):
+        self.assertEqual(self._run(255, None), 255)
+
+    def test_sshsOwnCodeStandsOtherwise(self):
+        self.assertEqual(self._run(0, 0), 0)
+        self.assertEqual(self._run(2, 2), 2)
 
 
 class TestSshRunnerStaging(unittest.TestCase):
@@ -804,13 +840,34 @@ class TestSshRunnerFollowing(unittest.TestCase):
             run.call_args.args[0], ["rsync", "-a", "-e", "ssh -o BatchMode=yes -F /cfg", "a/", "me@host:b/"]
         )
 
-    def test_connectRunsOnceAWhile(self):
-        runner = SshRunner("me@host", "/remote/root", connect="refresh-cert", connectEvery=3600)
-        with mock.patch("subprocess.run") as run:
-            runner._ssh("true")
-            runner._ssh("true")
-        connects = [c for c in run.call_args_list if c.args[0] == ["bash", "-c", "refresh-cert"]]
-        self.assertEqual(len(connects), 1)
+    def test_connectRunsOnlyWhenSshFails(self):
+        def connects(probeCode):
+            runner = SshRunner("me@host", "/remote/root", connect="refresh-cert", connectEvery=3600)
+            with mock.patch("subprocess.run", return_value=mock.Mock(returncode=probeCode)) as run:
+                runner._ssh("true")
+                runner._ssh("true")
+            calls = [c.args[0] for c in run.call_args_list]
+            probes = [c for c in calls if c[-1] == "true" and "ConnectTimeout=15" in c]
+            self.assertEqual(len(probes), 1)  # a working connection is trusted for connectEvery
+            return calls.count(["bash", "-c", "refresh-cert"])
+
+        self.assertEqual(connects(0), 0)
+        self.assertEqual(connects(255), 1)
+
+    def test_connectAfterAProbeTimesOut(self):
+        runner = SshRunner("me@host", "/remote/root", connect="refresh-cert")
+
+        def run(args, **kwargs):
+            if "ConnectTimeout=15" in args:
+                raise subprocess.TimeoutExpired(args, 30)
+            return mock.Mock(returncode=0)
+
+        with mock.patch("subprocess.run", side_effect=run) as patched:
+            runner.ensureConnected()
+        self.assertIn(
+            mock.call(["bash", "-c", "refresh-cert"], check=True, stdin=mock.ANY, stdout=mock.ANY),
+            patched.call_args_list,
+        )
 
     def test_stopIsAFileOnTheHost(self):
         runner = SshRunner("me@host", "/remote/root")

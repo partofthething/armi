@@ -75,6 +75,10 @@ OUT_OF_MEMORY = -1003
 #: What :py:class:`SshRunner` returns when copying a command's directory to or from the host, or starting the command
 #: there, failed (the host refused the connection, say): the command may not have run, and a retry may well succeed.
 UNREACHABLE = -1004
+#: The file in a remote run's directory that holds its command's exit code, so a run outlives a lost connection.
+EXIT_FILE = ".armi-exit"
+#: The exit code ssh gives when the connection itself fails.
+SSH_FAILED = 255
 
 
 def _timedOut(returnCode: int, timeout: float | None, elapsed: float | None) -> bool:
@@ -783,9 +787,9 @@ class SshRunner(SuiteRunner):
         More ``ssh`` options, for rsync's connections too, e.g. ``["-F", "~/.ssh/cluster-config"]``.
     connect : str, optional
         A local bash command that makes ``ssh`` to the host work, run before connecting when it has not run for
-        ``connectEvery`` seconds: refreshing a short-lived SSH certificate, say.
+        ``connectEvery`` seconds: refreshing a short-lived SSH certificate, say. It runs only when ``ssh`` fails.
     connectEvery : float
-        Seconds a ``connect`` lasts.
+        Seconds a working connection is trusted before ``ssh`` is tried again.
     sharedPaths : list of str, optional
         Directories the host has at the same paths as here (a nuclear data library, a code build). A symbolic link in a
         command's directory (a large data file a :py:class:`~armi.physics.executers.CodeRun` links rather than copies)
@@ -864,8 +868,11 @@ class SshRunner(SuiteRunner):
                 "export PYTHONPATH=" + shlex.quote(os.pathsep.join(self.pythonPath)) + '"${PYTHONPATH:+:$PYTHONPATH}"'
             )
         steps.append(command)
+        # The command's own exit code is kept on the host: ssh's 255 for a lost connection is not the command's.
+        exitFile = shlex.quote(f"{remote}/{EXIT_FILE}")
+        script = f"rm -f {exitFile}; " + " && ".join(steps) + f"; code=$?; echo $code > {exitFile}; exit $code"
         try:
-            return self._runThere(directory, remote, " && ".join(steps), timeout)
+            return self._runThere(directory, remote, script, timeout)
         except subprocess.CalledProcessError as error:
             runLog.warning(f"{self.host} could not run {argv[0]} in {directory}: {error}")
             return UNREACHABLE
@@ -895,6 +902,7 @@ class SshRunner(SuiteRunner):
                 self._rsync(f"{self.host}:{remote}/", directory + "/", check=False, quiet=True, options=exclude)
         elapsed = time.monotonic() - start
         self._rsync(f"{self.host}:{remote}/", directory + "/", options=exclude)
+        returnCode = _commandExit(directory, returnCode)
         return TIMED_OUT if _timedOut(returnCode, timeout, elapsed) else returnCode
 
     def linksToCopy(self, directory: str) -> list[str]:
@@ -918,16 +926,33 @@ class SshRunner(SuiteRunner):
         self._ssh(f"touch {shlex.quote(remote)}")
 
     def ensureConnected(self) -> None:
-        """Run ``connect`` if it has not run within ``connectEvery`` seconds."""
+        """
+        Make sure ``ssh`` to the host works, running ``connect`` only when it does not.
+
+        A working connection is trusted for ``connectEvery`` seconds. After that ``ssh`` is tried again, and
+        ``connect`` runs only if the try fails, so a credential that is still valid is never refreshed.
+        """
         if not self.connect:
             return
         with self._connectLock:
             if self._connected is not None and time.monotonic() - self._connected < self.connectEvery:
                 return
-            subprocess.run(
-                ["bash", "-c", self.connect], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL
-            )
+            if not self._reachable():
+                subprocess.run(
+                    ["bash", "-c", self.connect], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL
+                )
             self._connected = time.monotonic()
+
+    def _reachable(self) -> bool:
+        """Whether a short ``ssh`` to the host succeeds as things stand."""
+        probe = [*self.sshCommand(), "-o", "ConnectTimeout=15", self.host, "true"]
+        try:
+            result = subprocess.run(
+                probe, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30
+            )
+        except subprocess.TimeoutExpired:
+            return False
+        return result.returncode == 0
 
     def sshCommand(self) -> list[str]:
         """``ssh`` with this runner's options, before the host."""
@@ -1334,6 +1359,26 @@ def linkProducts(source: str, destination: str, patterns: Sequence[str]) -> list
             os.symlink(os.path.relpath(path, destination), link)
             links.append(link)
     return links
+
+
+def _commandExit(directory: str, sshCode: int) -> int:
+    """
+    The exit code of a command run over ssh: ssh's own, unless ssh failed (a connection lost to a suspended client,
+    say) after the command finished on the host and left its exit code in ``directory`` (copied back).
+    """
+    path = os.path.join(directory, EXIT_FILE)
+    try:
+        with open(path) as f:
+            recorded = int(f.read().strip())
+    except (OSError, ValueError):
+        return sshCode
+    finally:
+        if os.path.exists(path):
+            os.remove(path)
+    if sshCode == SSH_FAILED and recorded != SSH_FAILED:
+        runLog.warning(f"ssh lost its connection to a run in {directory}; the command itself exited {recorded}")
+        return recorded
+    return sshCode
 
 
 def inputsOnDiskMatch(case) -> bool:
