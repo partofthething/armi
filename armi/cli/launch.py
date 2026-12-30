@@ -26,6 +26,10 @@ class LaunchCommand(EntryPoint):
             "--repository", nargs="+", default=[], help="More git working trees to freeze with the application's."
         )
         self.parser.add_argument("--no-freeze", action="store_true", help="Use the host's code, not frozen code.")
+        self.parser.add_argument(
+            "--lock",
+            help="The uv.lock of the project driving the run: the third-party packages of the frozen code's venv.",
+        )
         self.parser.add_argument("--description", help="What the launch is for, shown by armi runs and the GUI.")
         self.parser.add_argument(
             "--disk", type=float, metavar="GB", help="The most the launch will write; refused if the host lacks room."
@@ -65,6 +69,7 @@ class LaunchCommand(EntryPoint):
             diskGB=self.args.disk,
             diskPath=self.args.disk_path,
             minFreeGB=self.args.min_free,
+            lock=self.args.lock,
         )
 
 
@@ -96,7 +101,7 @@ class LaunchesCommand(EntryPoint):
         print(json.dumps(status, indent=1) if self.args.json else _summary(launch.name, status))
         if self.args.log:
             print(launch.log(self.args.log))
-        return 0 if status["state"] in ("done", "waiting", "running") else 1
+        return 0 if status["state"] in ("done", "waiting", "building", "running") else 1
 
 
 def _summary(name: str, status: dict) -> str:

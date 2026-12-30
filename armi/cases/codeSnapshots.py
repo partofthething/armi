@@ -4,8 +4,9 @@ Frozen copies of the code a run uses, so it is not changed under the run and can
 A long run imports its modules as it goes (a worker process, a stage started hours later), so editing the working
 tree it was started from changes the code it runs partway through. :py:func:`freeze` copies each git repository the
 running application comes from (ARMI, the application's package, its plugins', and any others asked for) into a
-directory named for its commit, and returns the ``PYTHONPATH`` entries that import from the copies. A copy is made
-once per commit and shared by every run of it.
+directory named for its commit. A launch installs the copies into a venv of their own
+(:py:func:`armi.cases.launches.venvSpec`), so the run imports them as installed packages. A copy is made once per
+commit and shared by every run of it.
 
 Uncommitted changes to tracked files are included: they are frozen through ``git stash create``, a commit of the
 working tree that changes nothing in the repository, and recorded as ``dirty``. Untracked files are not.
@@ -38,8 +39,6 @@ class FrozenRepository:
     dirty: bool
     #: The copy's directory name, under the snapshot directory.
     directory: str
-    #: The ``PYTHONPATH`` entries of its packages, relative to the copy.
-    pathEntries: list[str]
 
 
 def _git(directory: str, *args: str) -> str:
@@ -100,24 +99,24 @@ def freeze(
     written beside them (:py:data:`MANIFEST_FILE`).
     """
     os.makedirs(destination, exist_ok=True)
-    entries: dict[str, set[str]] = {}
+    tops: list[str] = []
     for module in modules if modules is not None else applicationModules():
         entry = _pathEntry(module)
         top = repositoryOf(entry) if entry else None
         if entry and top and not _ignored(top, entry):
-            entries.setdefault(top, set()).add(os.path.relpath(entry, top))
+            tops.append(top)
     for path in repositories:
         top = repositoryOf(os.path.abspath(path))
         if top is None:
             raise ValueError(f"{path} is not in a git working tree, so it cannot be frozen")
-        entries.setdefault(top, set())
-    frozen = [_freezeOne(top, sorted(paths), destination) for top, paths in entries.items()]
+        tops.append(top)
+    frozen = [_freezeOne(top, destination) for top in dict.fromkeys(tops)]
     with open(os.path.join(destination, MANIFEST_FILE), "w") as f:
         json.dump([asdict(r) for r in frozen], f, indent=1)
     return frozen
 
 
-def _freezeOne(top: str, pathEntries: list[str], destination: str) -> FrozenRepository:
+def _freezeOne(top: str, destination: str) -> FrozenRepository:
     stash = _git(top, "stash", "create")
     commit = stash or _git(top, "rev-parse", "HEAD")
     name = os.path.basename(top)
@@ -128,7 +127,6 @@ def _freezeOne(top: str, pathEntries: list[str], destination: str) -> FrozenRepo
         commit=commit,
         dirty=bool(stash),
         directory=f"{name}-{commit[:12]}",
-        pathEntries=pathEntries,
     )
     target = os.path.join(destination, repository.directory)
     if not os.path.isdir(target):
@@ -146,6 +144,12 @@ def _freezeOne(top: str, pathEntries: list[str], destination: str) -> FrozenRepo
     return repository
 
 
-def pythonPath(frozen: list[FrozenRepository], root: str) -> list[str]:
-    """The ``PYTHONPATH`` entries of a snapshot whose copies are under ``root`` (wherever it was copied to)."""
-    return [os.path.normpath(os.path.join(root, r.directory, entry)) for r in frozen for entry in r.pathEntries]
+def projectName(top: str) -> str | None:
+    """The Python project a repository's ``pyproject.toml`` names, or None if it has none."""
+    import tomllib
+
+    path = os.path.join(top, "pyproject.toml")
+    if not os.path.isfile(path):
+        return None
+    with open(path, "rb") as f:
+        return tomllib.load(f).get("project", {}).get("name")

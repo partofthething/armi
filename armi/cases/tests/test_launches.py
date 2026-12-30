@@ -1,6 +1,7 @@
 """Launches on this machine: detached, chained, stopped, and on frozen code."""
 
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -199,3 +200,109 @@ class TestHosts(unittest.TestCase):
                 f.write("big:\n  adress: me@big\n")
             with self.assertRaisesRegex(ValueError, "adress"):
                 hosts.loadHosts("hosts.yaml")
+
+
+def _git(repo, *args):
+    subprocess.run(
+        ["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True, capture_output=True
+    )
+
+
+def _package(repo, value):
+    """A one-module project ``tinypkg`` in ``repo``, its ``VALUE`` committed."""
+    os.makedirs(os.path.join(repo, "tinypkg"), exist_ok=True)
+    with open(os.path.join(repo, "pyproject.toml"), "w") as f:
+        f.write('[project]\nname = "tinypkg"\nversion = "0.1"\n[tool.setuptools]\npackages = ["tinypkg"]\n')
+    with open(os.path.join(repo, "tinypkg", "__init__.py"), "w") as f:
+        f.write(f"VALUE = {value}\n")
+    if not os.path.isdir(os.path.join(repo, ".git")):
+        _git(repo, "init", "-q")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", f"value {value}")
+
+
+def _lockedDriver(directory):
+    """A project with nothing to install but itself, and its ``uv.lock``."""
+    os.makedirs(directory)
+    with open(os.path.join(directory, "pyproject.toml"), "w") as f:
+        f.write('[project]\nname = "driver"\nversion = "0.1"\ndependencies = []\n')
+    subprocess.run(["uv", "lock", "--offline", "--quiet"], cwd=directory, check=True, capture_output=True)
+    return os.path.join(directory, "uv.lock")
+
+
+@unittest.skipIf(not shutil.which("uv"), "needs uv")
+class TestLaunchVenvs(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectoryChanger()
+        self.tmp.__enter__()
+        self.addCleanup(self.tmp.__exit__, None, None, None)
+        self.host = hosts.Host(root=os.path.join(self.tmp.destination, "runs"))
+        patcher = mock.patch.dict(os.environ, {"ARMI_LAUNCH_POLL_SECONDS": "0.2", "PYTHONPATH": "/leaked"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        # the application's own repositories (ARMI here) are frozen like any other; the test freezes only its own
+        modules = mock.patch.object(codeSnapshots, "applicationModules", return_value=[])
+        modules.start()
+        self.addCleanup(modules.stop)
+        self.repo = os.path.join(self.tmp.destination, "repo")
+        _package(self.repo, 1)
+        self.lock = _lockedDriver(os.path.join(self.tmp.destination, "driver"))
+        self.cache = mock.patch.object(launches, "CODE_CACHE", os.path.join(self.tmp.destination, "code-cache"))
+        self.cache.start()
+        self.addCleanup(self.cache.stop)
+
+    def launch(self, name):
+        return launches.launch(
+            self.host,
+            name,
+            [
+                "python",
+                "-c",
+                "import os, tinypkg; print(tinypkg.VALUE, tinypkg.__file__, os.environ.get('PYTHONPATH'))",
+            ],
+            repositories=[self.repo],
+            lock=self.lock,
+        )
+
+    def test_theRunImportsTheFrozenCopyInstalledInItsVenv(self):
+        launch = self.launch("first")
+        _package(self.repo, 2)  # the live tree moves on; the launch has its copy
+        status = _until(launch, ("done", "failed"), seconds=120)
+        self.assertEqual(status["state"], "done", launch.log())
+        value, where, pythonPath = launch.log().strip().splitlines()[-1].split()
+        self.assertEqual(value, "1")
+        self.assertTrue(where.startswith(os.path.join(self.host.root, "venvs")), where)
+        self.assertNotIn(self.repo, where)
+        self.assertEqual(pythonPath, "None", "nothing reaches the run through PYTHONPATH")
+        record = launcher.readJson(os.path.join(launch.directory, launcher.VENV_RECORD_FILE))
+        self.assertTrue(any(line.startswith("tinypkg") for line in record["freeze"]))
+        self.assertFalse(os.access(os.path.dirname(where), os.W_OK), "a built venv is read-only")
+
+        again = self.launch("again")  # the live tree's new commit: a new venv
+        self.assertEqual(_until(again, ("done", "failed"), seconds=120)["state"], "done")
+        self.assertEqual(again.log().strip().splitlines()[-1].split()[0], "2")
+        self.assertNotEqual(launcher.readJson(os.path.join(again.directory, launcher.VENV_RECORD_FILE))["key"],
+                            record["key"])  # fmt: skip
+
+        same = self.launch("same")  # same commits, lock and Python: the venv is reused, not rebuilt
+        self.assertEqual(_until(same, ("done", "failed"), seconds=120)["state"], "done")
+        self.assertNotIn("building venv", same.log())
+
+    def test_aFrozenLaunchNeedsALock(self):
+        with self.assertRaisesRegex(ValueError, "uv.lock"):
+            launches.launch(self.host, "nolock", ["true"], repositories=[self.repo])
+
+    def test_theRequirementsLeaveOutTheFrozenProjectsAndTheHostsPackages(self):
+        driver = os.path.dirname(self.lock)
+        with open(os.path.join(driver, "pyproject.toml"), "a") as f:
+            f.write("")
+        frozen = codeSnapshots.freeze(
+            os.path.join(self.tmp.destination, "frozen"), modules=[], repositories=[self.repo]
+        )
+        host = hosts.Host(root="/r", venvPackages={"openmc": "/opt/openmc"})
+        spec = launches.venvSpec(host, "/r", "/r/code", frozen, self.lock, self.tmp.destination)
+        self.assertEqual(spec["trees"], [f"/r/code/{frozen[0].directory}"])
+        self.assertEqual(spec["packages"], ["/opt/openmc"])
+        self.assertEqual(spec["path"], f"/r/venvs/{spec['key']}")
+        other = launches.venvSpec(hosts.Host(root="/r"), "/r", "/r/code", frozen, self.lock, self.tmp.destination)
+        self.assertNotEqual(other["key"], spec["key"], "the host's packages are part of the key")

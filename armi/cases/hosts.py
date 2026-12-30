@@ -15,6 +15,7 @@ file names them (:py:func:`loadHosts`), so a run is sent to a machine by name::
       env: {OMP_NUM_THREADS: "1"}
       memoryFloorGB: 20                              # the memory guard's floor for runs there
       sharedPaths: [/data/nuclear]                   # there at the same paths as here
+      venvPackages: {mpi4py: /opt/mpi4py-wheel.whl}  # built for this host: installed in place of the lock's
     workstation: {}                                  # this machine
 
 The file is ``ARMI_HOSTS``, or ``~/.config/armi/hosts.yaml``. A host without an address is this machine.
@@ -59,6 +60,9 @@ class Host:
     #: Directories the host has at the same paths as here; a link in a command's directory to anywhere else goes there
     #: as a copy (:py:class:`~armi.cases.runners.SshRunner`). None: the host has every path a link points to.
     sharedPaths: list[str] | None = None
+    #: Packages a launch's venv takes from the host rather than from its lock, ``{name: wheel, directory or
+    #: requirement}``: compiled pieces that must match something built there. Keep it to what cannot come from the lock.
+    venvPackages: dict[str, str] = field(default_factory=dict)
 
     @property
     def isLocal(self) -> bool:

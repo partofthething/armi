@@ -3,9 +3,10 @@ Run one launch in its directory, detached from whoever started it: ``python -I l
 
 :py:func:`armi.cases.launches.launch` writes :py:data:`JOB_FILE` and a copy of this file into a launch directory on the
 host and starts it there in a session of its own, so it outlives the connection that started it. It waits for the
-launches it comes after, runs the command with the launch's environment and frozen code, and keeps
-:py:data:`STATUS_FILE` current: ``waiting``, ``running`` (with a heartbeat), then ``done``, ``failed``, ``stopped`` or
-``skipped`` (a launch it came after did not finish). The command's output goes to :py:data:`LOG_FILE`. A
+launches it comes after, builds the launch's venv of its frozen code if no launch has (:py:func:`ensureVenv`), runs
+the command with the launch's environment and that venv's ``python``, and keeps :py:data:`STATUS_FILE` current:
+``waiting``, ``building``, ``running`` (with a heartbeat), then ``done``, ``failed``, ``stopped`` or ``skipped`` (a
+launch it came after did not finish). The command's output goes to :py:data:`LOG_FILE`. A
 :py:data:`STOP_FILE` in the directory stops the command and everything it started, and the status then lists under
 ``survivors`` whatever of it is still running (``[]`` when nothing is; None where that cannot be told).
 
@@ -265,6 +266,73 @@ def now() -> str:
     return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
 
 
+#: In a launch's directory: the third-party requirements its venv is built from (``uv export`` of its lock), and the
+#: record of the venv it ran in (its key, its path and its ``uv pip freeze``).
+REQUIREMENTS_FILE = "venv-requirements.txt"
+VENV_RECORD_FILE = "venv.json"
+#: In a venv's directory, written last: the venv is whole.
+VENV_DONE = ".armi-venv-done"
+
+
+def ensureVenv(directory: str, spec: dict, log) -> str:
+    """
+    The interpreter of the launch's venv (``spec``: its ``key``, ``path``, ``python``, the frozen ``trees`` and the
+    host's own ``packages``), built here with ``uv`` if no launch has built it yet, then left read-only.
+
+    The third-party packages come from the launch's requirements (its lock), the host's own packages (a build of a
+    compiled package that must match the host) and the frozen trees are installed after them without dependencies,
+    and not editable, so the venv holds the frozen code itself and its entry points work. One build at a time per
+    venv: a second launch with the same key waits for the first and then uses its venv.
+    """
+    import fcntl
+
+    venv = os.path.expanduser(spec["path"])
+    python = os.path.join(venv, "bin", "python")
+    os.makedirs(os.path.dirname(venv), exist_ok=True)
+    with open(venv + ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not os.path.exists(os.path.join(venv, VENV_DONE)):
+            _buildVenv(directory, spec, venv, python, log)
+    freeze = subprocess.run(
+        [_uv(), "pip", "freeze", "--python", python], check=True, capture_output=True, text=True
+    ).stdout
+    with open(os.path.join(directory, VENV_RECORD_FILE), "w") as f:
+        json.dump(
+            {"key": spec["key"], "path": venv, "python": spec["python"], "freeze": freeze.splitlines()}, f, indent=1
+        )
+    return python
+
+
+def _uv() -> str:
+    uv = shutil.which("uv")
+    if uv is None:
+        raise RuntimeError("uv is not on this host's PATH, so the launch's venv cannot be built")
+    return uv
+
+
+def _buildVenv(directory: str, spec: dict, venv: str, python: str, log) -> None:
+    shutil.rmtree(venv, ignore_errors=True)  # a build that stopped partway
+    uv = _uv()
+    install = [uv, "pip", "install", "--compile-bytecode", "--python", python]
+    steps = [
+        [uv, "venv", "--quiet", venv, "--python", spec["python"]],
+        [*install, "-r", os.path.join(directory, REQUIREMENTS_FILE)],
+        *[[*install, "--no-deps", os.path.expanduser(p)] for p in spec["packages"]],
+        [*install, "--no-deps", *[os.path.expanduser(t) for t in spec["trees"]]],
+    ]
+    log.write(f"=== {now()} building venv {venv}\n")
+    log.flush()
+    for step in steps:
+        subprocess.run(step, check=True, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+    with open(os.path.join(venv, VENV_DONE), "w") as f:
+        f.write(f"{spec['key']}\n")
+    for top, dirs, files in os.walk(venv):
+        for name in dirs + files:
+            path = os.path.join(top, name)
+            if not os.path.islink(path):
+                os.chmod(path, os.stat(path).st_mode & ~0o222)
+
+
 def writeStatus(directory: str, **status) -> dict:
     path = os.path.join(directory, STATUS_FILE)
     current = readJson(path) or {}
@@ -330,18 +398,30 @@ def run(directory: str) -> int:
             writeStatus(directory, state="refused", finished=now(), reason=refusal)
             return 1
     diskStart = treeBytes(diskPath) if disk.get("estimateGB") else None
-    path = job.get("pythonPath", [])
-    if path:
-        env["PYTHONPATH"] = os.pathsep.join(path + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
+    # nothing reaches the command through PYTHONPATH: frozen code runs from the launch's venv, called directly
+    env.pop("PYTHONPATH", None)
     # what the command runs notes where it keeps progress records, and its steps, in this launch (armi.utils.progress)
     env[LAUNCH_ENV] = directory
+    argv = list(job["argv"])
     start = time.time()
     with open(os.path.join(directory, LOG_FILE), "a") as log:
-        log.write(f"=== {now()} {' '.join(job['argv'])} (in {cwd})\n")
+        if job.get("venv"):
+            writeStatus(directory, state="building", venv=job["venv"]["key"])
+            try:
+                python = ensureVenv(directory, job["venv"], log)
+            except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+                log.write(f"=== {now()} could not build the venv: {error}\n")
+                writeStatus(directory, state="failed", finished=now(), reason=f"venv: {error}")
+                return 1
+            env["VIRTUAL_ENV"] = os.path.dirname(os.path.dirname(python))
+            env["PATH"] = os.path.dirname(python) + os.pathsep + env.get("PATH", "")
+            if argv and argv[0] in ("python", "python3"):
+                argv[0] = python
+        log.write(f"=== {now()} {' '.join(argv)} (in {cwd})\n")
         log.flush()
         try:
             child = subprocess.Popen(
-                job["argv"],
+                argv,
                 cwd=cwd,
                 env=env,
                 stdin=subprocess.DEVNULL,
