@@ -382,6 +382,14 @@ def _lockedEntry(entry: str, exclusive: bool) -> Iterator[int | None]:
         os.close(fd)
 
 
+def _sameFile(source: str, target: str) -> bool:
+    """Whether ``target`` is ``source`` itself, a hard link an earlier restore made (read-only, so never written)."""
+    try:
+        return os.path.samefile(source, target) and not os.stat(source).st_mode & 0o222
+    except OSError:
+        return False
+
+
 def _copy(source: PathLike, destination: PathLike, transform: Callable[[str], str], link: bool = False) -> None:
     """
     Copy a file, passing its text through ``transform`` if it is text; anything else is copied as it is.
@@ -602,11 +610,16 @@ class OutputCache:
         # is left for another run (a concurrent removal has already taken it, and an unwritable destination says
         # nothing about the entry's health).
         filedLength = _filedLength(manifest)
-        restored = []
+        restored, kept, ordered = [], [], []
         try:
             os.makedirs(destination, exist_ok=True)
             for stored in manifest["outputs"]:
                 target = os.path.join(destination, denormalize(stored, name))
+                source = os.path.join(entry, stored)
+                ordered.append(target)
+                if _sameFile(source, target):  # an earlier restore's link to this very output: nothing to copy
+                    kept.append(target)
+                    continue
                 # record the target before copying, so a failure part-way through the write (disk
                 # full, say) still removes the truncated file it left behind
                 restored.append(target)
@@ -627,8 +640,10 @@ class OutputCache:
         if not seeded:
             with contextlib.suppress(OSError):
                 os.utime(os.path.join(entry, MANIFEST_NAME))
-        runLog.info(f"Restored {len(restored)} outputs from {entry}")
-        return restored
+        runLog.info(
+            f"Restored {len(restored)} outputs from {entry}" + (f" ({len(kept)} already linked)" if kept else "")
+        )
+        return ordered
 
     def store(
         self, key: str, outputs: Sequence[PathLike], name: str | None = None, metadata: dict | None = None

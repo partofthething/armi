@@ -81,6 +81,17 @@ class TestOutputCache(unittest.TestCase):
         self.code = write("code.exe", "a stand-in executable")
         self.library = write("library.dat", "cross sections")
 
+    def test_aSecondRestoreKeepsTheLinksTheFirstMade(self):
+        out = write("run/deck.out", "binary-like output without the name")
+        key = self.cache.key(self.code, {"library": self.library}, outputs=["deck.out"])
+        self.cache.store(key, [out])
+        first = self.cache.retrieve(key, "again")
+        stat = os.stat(first[0])
+        with mock.patch.object(outputCache, "_copy", side_effect=AssertionError("copied again")):
+            second = self.cache.retrieve(key, "again")
+        self.assertEqual(second, first)
+        self.assertEqual(os.stat(second[0]).st_ino, stat.st_ino)
+
     def tearDown(self):
         self.td.__exit__(None, None, None)
 
