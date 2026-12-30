@@ -595,7 +595,7 @@ class TestSlurmRunner(unittest.TestCase):
                 os.makedirs(os.path.join("run", name))
                 with open(os.path.join("run", name, "deck.in"), "w") as f:
                     f.write(f"deck {name}\n")
-            runner = SlurmRunner(maxWorkers=2, setup="export GREETING=hi", cpusPerJob=3, pythonPath=["/somewhere"])
+            runner = SlurmRunner(maxWorkers=2, setup="export GREETING=hi", cpusPerJob=3)
             submitted = []
             with mock.patch.object(SlurmRunner, "_sbatch", fakeSbatch(submitted)):
                 code = runner.runCommand(
@@ -607,7 +607,7 @@ class TestSlurmRunner(unittest.TestCase):
                 with open(os.path.join("run", "a", SlurmRunner.SCRIPT_FILE)) as f:
                     script = f.read()
                 self.assertIn("timeout -k 10 60 sh -c", script)
-                self.assertIn("export PYTHONPATH=/somewhere", script)
+                self.assertNotIn("PYTHONPATH", script)
 
                 codes = runner.runCommands(
                     [
