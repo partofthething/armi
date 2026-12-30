@@ -55,7 +55,7 @@ LAUNCH_STEP = "launch-step.json"
 MAX_STEPS = 30
 
 #: States in which a record's process is expected to be alive.
-ACTIVE = ("waiting", "running")
+ACTIVE = ("waiting", "building", "running")
 
 #: Directories a scan does not look into: a code run's scratch, caches, version control.
 SKIP_SUFFIXES = (".run",)

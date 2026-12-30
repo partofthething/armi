@@ -6,7 +6,10 @@ tree it was started from staying as it was. :py:func:`launch` sends a command to
 as a named launch:
 
 * the code is frozen first (:py:mod:`~armi.cases.codeSnapshots`): ARMI, the application and its plugins, and any
-  other repositories named, each at its commit, copied to the host once and imported from there;
+  other repositories named, each at its commit, copied to the host once. The host builds a venv of them
+  (:py:func:`venvSpec`): the third-party packages of the driving project's ``uv.lock``, the frozen copies installed
+  (not editable, so their entry points work), once per set of commits, lock and Python, and then read-only. The
+  command's ``python`` is that venv's, called directly, with no ``PYTHONPATH``;
 * an ``inputs`` directory, if given, is copied into the launch's own directory, so the launch has its own copy to
   write into and later edits here do not reach it;
 * the launch starts detached on the host (:py:mod:`armi.utils.launcher`, copied beside its job) with the host's setup
@@ -28,12 +31,14 @@ process group. Launching needs ``bash``, ``nohup``, ``ssh``, ``rsync`` and ``git
 """
 
 import datetime
+import hashlib
 import json
 import os
 import shlex
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Sequence
@@ -161,6 +166,7 @@ def launch(
     diskGB: float | None = None,
     diskPath: str | None = None,
     minFreeGB: float | None = None,
+    lock: str | None = None,
 ) -> Launch:
     """
     Start ``argv`` on ``host`` as the launch ``name``, and return it.
@@ -191,22 +197,28 @@ def launch(
         is what it has written. The working directory by default.
     minFreeGB : float, optional
         The least free disk it may leave (:py:data:`armi.utils.launcher.MIN_FREE_GB`, 50 GB, by default).
+    lock : str, optional
+        The ``uv.lock`` of the project that drives the run, whose third-party packages the venv of the frozen code is
+        built with (:py:func:`venvSpec`). Needed with ``freezeCode``.
     """
     existing = Launch(host, name)
     state = existing.status()["state"]
-    if state in ("waiting", "running"):
+    if state in ("waiting", "building", "running"):
         raise RuntimeError(f"{existing} is already {state}; stop it first, or launch under another name")
     shell, root, directory = existing._shell, existing.root, existing.directory
     shell.run(f"mkdir -p {shlex.quote(directory)}")
 
-    frozen, pythonPath = [], []
+    if freezeCode and not lock:
+        raise ValueError("A launch on frozen code needs the uv.lock its venv is built from (lock)")
+    scratch = tempfile.mkdtemp(prefix="armi-launch-")
+    frozen, venv = [], None
     if freezeCode:
         cache = os.path.expanduser(CODE_CACHE)
         frozen = codeSnapshots.freeze(cache, repositories=repositories)
         codeRoot = os.path.join(root, "code")
         for repository in frozen:
             shell.copy(os.path.join(cache, repository.directory), os.path.join(codeRoot, repository.directory))
-        pythonPath = codeSnapshots.pythonPath(frozen, codeRoot)
+        venv = venvSpec(host, root, codeRoot, frozen, lock, scratch)
     inputRecord = None
     if inputs:
         shell.copy(os.path.abspath(inputs), directory, files=_inputFiles(inputs))
@@ -219,8 +231,8 @@ def launch(
         "cwd": cwd,
         "after": list(after),
         "env": {**host.environment(), **(env or {})},
-        "pythonPath": pythonPath,
         "code": [asdict(r) for r in frozen],
+        "venv": venv,
         "inputs": inputRecord,
         "disk": {
             "estimateGB": diskGB or 0.0,
@@ -230,13 +242,15 @@ def launch(
         "submitted": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
         "submittedFrom": socket.gethostname(),
     }
-    with tempfile.TemporaryDirectory() as scratch:
+    try:
         with open(os.path.join(scratch, launcher.JOB_FILE), "w") as f:
             json.dump(job, f, indent=1)
         # the launcher goes beside its job and runs from there on the standard library alone, so it starts the same
         # whatever ARMI (if any) the host has, and loading ARMI there cannot keep a launch from starting
         shutil.copy(launcher.__file__, os.path.join(scratch, LAUNCHER_FILE))
         shell.copy(scratch, directory)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
 
     if diskGB and not after:
         _checkDisk(shell, host, directory, job)
@@ -244,8 +258,6 @@ def launch(
     steps = [f"cd {shlex.quote(directory)}"]
     if host.setup:
         steps.append(host.setup)
-    if pythonPath:
-        steps.append("export PYTHONPATH=" + shlex.quote(os.pathsep.join(pythonPath)) + '"${PYTHONPATH:+:$PYTHONPATH}"')
     python = shlex.quote(host.interpreter)
     steps.append(
         f"(nohup {python} -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "
@@ -256,6 +268,59 @@ def launch(
         f"Launched {name} on {host.name}: {shlex.join(argv)}" + (f", after {', '.join(after)}" if after else "")
     )
     return existing
+
+
+def venvSpec(host: Host, root: str, codeRoot: str, frozen, lock: str, scratch: str) -> dict:
+    """
+    How the launch's venv is built on ``host``, with its third-party requirements written into ``scratch``: those of
+    ``lock`` (a ``uv.lock``), less the frozen repositories' own projects and the host's own packages
+    (:py:attr:`Host.venvPackages`), which are installed from the frozen trees and the host. Its key, and so its
+    directory under the host root, is a hash of everything it is built from: the frozen commits, the lock, the
+    Python version and the host's packages.
+    """
+    lock = os.path.abspath(lock)
+    projects = sorted(filter(None, (codeSnapshots.projectName(r.source) for r in frozen)))
+    excluded = [*projects, *host.venvPackages]
+    export = subprocess.run(
+        [
+            "uv",
+            "export",
+            "--frozen",
+            "--no-hashes",
+            "--no-header",
+            "--format",
+            "requirements-txt",
+            "--no-emit-project",
+            "--project",
+            os.path.dirname(lock),
+            *[a for name in excluded for a in ("--no-emit-package", name)],
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+    ).stdout
+    with open(os.path.join(scratch, launcher.REQUIREMENTS_FILE), "w") as f:
+        f.write(export)
+    python = f"{sys.version_info.major}.{sys.version_info.minor}"
+    with open(lock, "rb") as f:
+        lockSha = hashlib.sha256(f.read()).hexdigest()
+    basis = {
+        "commits": sorted((r.name, r.commit) for r in frozen),
+        "lock": lockSha,
+        "python": python,
+        "packages": dict(sorted(host.venvPackages.items())),
+    }
+    key = hashlib.sha256(json.dumps(basis, sort_keys=True).encode()).hexdigest()[:16]
+    return {
+        "key": key,
+        "path": os.path.join(root, "venvs", key),
+        "python": python,
+        "lock": lock,
+        "lockSha256": lockSha,
+        "trees": [os.path.join(codeRoot, r.directory) for r in frozen],
+        "packages": list(host.venvPackages.values()),
+    }
 
 
 def _checkDisk(shell: _Shell, host: Host, directory: str, job: dict) -> None:
