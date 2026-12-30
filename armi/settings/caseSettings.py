@@ -226,6 +226,7 @@ class Settings:
         for name, settingState in state["_Settings__settings"].items():
             if name in self.__settings:
                 self.__settings[name]._value = settingState.value
+                self.__settings[name].explicit = getattr(settingState, "explicit", False)
             elif isinstance(settingState, Setting):
                 self.__settings[name] = copy(settingState)
             else:
