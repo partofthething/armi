@@ -71,31 +71,34 @@ def readJson(path):
 def killGroup(child) -> list[dict] | None:
     """
     Stop a process started with ``start_new_session`` and everything it started: politely, then not. Returns the
-    processes of its session still alive afterwards (``[]`` when none), or None where that cannot be told.
+    processes it started still alive afterwards (``[]`` when none), or None where that cannot be told.
 
-    On POSIX that is its session: its process group, and on Linux every process in the session as well. A command can
-    move its children into process groups of their own (``timeout`` does, so a ``timeout`` inside a script used to keep
-    running when the launch stopped); they stay in the session. Every process gets the polite signal and some seconds
-    to go, and whatever is left gets the other. Windows has no process groups, so there the process tree is found with
-    ``psutil`` when it is installed, and otherwise only the process itself is stopped.
+    On POSIX that is its session, and on Linux every process descended from it and every session one of them leads
+    (:py:func:`treeMembers`). A command can move its children into process groups of their own (``timeout`` does)
+    or into sessions of their own (a case worker runs its task in one, so the codes the task starts are there); both
+    are found. Nothing else is touched: a process is only signalled for being in the child's tree or in a session
+    a member of it leads. Every process gets the polite signal and some seconds to go, and whatever is left gets the
+    other. Windows has no process groups, so there the process tree is found with ``psutil`` when it is installed,
+    and otherwise only the process itself is stopped.
     """
     if not hasattr(os, "killpg"):
         _killTree(child)
         return None
+    sessions = {child.pid}
     for sig, wait in ((signal.SIGTERM, GRACE_SECONDS), (signal.SIGKILL, GRACE_SECONDS)):
-        _signalSession(child.pid, sig)
-        if _sessionEnds(child, wait):
+        _signalTree(child.pid, sessions, sig)
+        if _treeEnds(child, sessions, wait):
             break
-    return survivors(child.pid)
+    return survivors(child.pid, sessions)
 
 
-def sessionMembers(sid: int) -> list[int] | None:
-    """The live processes of session ``sid``, other than this one, or None where ``/proc`` cannot tell."""
+def _processTable() -> dict[int, tuple[int, int]] | None:
+    """``{pid: (ppid, session)}`` of every live process, or None where ``/proc`` cannot tell."""
     if not os.path.isdir("/proc/self"):
         return None
-    members = []
+    table = {}
     for name in os.listdir("/proc"):
-        if not name.isdigit() or int(name) == os.getpid():
+        if not name.isdigit():
             continue
         try:
             with open(f"/proc/{name}/stat") as f:
@@ -104,14 +107,48 @@ def sessionMembers(sid: int) -> list[int] | None:
             continue  # gone meanwhile
         # after the command name in parentheses: state, ppid, pgrp, session, ...
         fields = stat[stat.rfind(")") + 2 :].split()
-        if len(fields) > 3 and int(fields[3]) == sid and fields[0] not in "ZX":
-            members.append(int(name))
-    return members
+        if len(fields) > 3 and fields[0] not in "ZX":
+            table[int(name)] = (int(fields[1]), int(fields[3]))
+    return table
 
 
-def survivors(sid: int) -> list[dict] | None:
-    """The live processes of session ``sid`` with their command lines, or None where that cannot be told."""
-    members = sessionMembers(sid)
+def treeMembers(root: int, sessions: set[int] | None = None) -> list[int] | None:
+    """
+    The live processes of ``root``'s tree, other than this one, or None where ``/proc`` cannot tell: ``root``, its
+    descendants, the members of the sessions in ``sessions`` (``root``'s own when not given), and of every session
+    one of them leads, to the end. ``sessions`` is updated with the sessions found, so a session whose leader has
+    ended (its members handed to init) is still followed on the next look, and loses those left empty.
+    """
+    table = _processTable()
+    if table is None:
+        return None
+    sessions = {root} if sessions is None else sessions
+    children: dict[int, list[int]] = {}
+    for pid, (ppid, _sid) in table.items():
+        children.setdefault(ppid, []).append(pid)
+    while True:
+        members = {pid for pid, (_ppid, sid) in table.items() if sid in sessions}
+        if root in table:
+            members.add(root)
+        stack = list(members)
+        while stack:
+            for kid in children.get(stack.pop(), []):
+                if kid not in members:
+                    members.add(kid)
+                    stack.append(kid)
+        led = {pid for pid in members if table[pid][1] == pid} - sessions
+        if not led:
+            break
+        sessions |= led  # the caller's set too: followed on its next look
+    # a session followed only while it has members: an id is never reused while a process still has it
+    sessions &= {sid for _ppid, sid in table.values()} | {root}
+    members.discard(os.getpid())
+    return sorted(members)
+
+
+def survivors(sid: int, sessions: set[int] | None = None) -> list[dict] | None:
+    """The live processes of ``sid``'s tree (:py:func:`treeMembers`) with their command lines, or None."""
+    members = treeMembers(sid, sessions)
     if members is None:
         return None
     found = []
@@ -125,10 +162,14 @@ def survivors(sid: int) -> list[dict] | None:
     return found
 
 
-def _signalSession(sid: int, sig):
-    with contextlib.suppress(ProcessLookupError, PermissionError):
-        os.killpg(sid, sig)
-    for pid in sessionMembers(sid) or []:
+def _signalTree(root: int, sessions: set[int], sig):
+    """Signal each live member of the tree by pid; without ``/proc``, the root's process group."""
+    members = treeMembers(root, sessions)
+    if members is None:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(root, sig)
+        return
+    for pid in members:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.kill(pid, sig)
 
@@ -143,11 +184,11 @@ def _describeSurvivors(left: list[dict] | None) -> str:
     )
 
 
-def _sessionEnds(child, seconds: float) -> bool:
-    """Whether the child has ended and its session is empty within ``seconds``."""
+def _treeEnds(child, sessions: set[int], seconds: float) -> bool:
+    """Whether the child has ended and nothing of its tree is left within ``seconds``."""
     deadline = time.time() + seconds
     while True:
-        if child.poll() is not None and not sessionMembers(child.pid):
+        if child.poll() is not None and not treeMembers(child.pid, sessions):
             return True
         if time.time() > deadline:
             return False

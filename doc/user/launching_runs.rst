@@ -197,6 +197,11 @@ Each launch keeps its state in a status file on the host, with a heartbeat and t
      waiting -> stopped [label="--stop"];
    }
 
+A stop ends the launch's whole process tree: its command, everything descended from it, and every session one of
+them started (a case worker runs each task in a session of its own, so the DRAGON or OpenMC a task starts is in
+one), with TERM and then, after a grace period, KILL. A process is only signalled for being in that tree, so
+nothing else on the host is touched.
+
 ``armi launches`` reads each record against its host: a launch still ``waiting``, ``building`` or ``running`` by
 its record shows as ``dead`` when its launcher's process is gone from the host it ran on (a launcher that crashed,
 or a host that rebooted), and as ``stale`` when its last heartbeat is older than 30 minutes (set
