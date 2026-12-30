@@ -152,6 +152,11 @@ class TestGivenSettings(unittest.TestCase):
         self.assertTrue(cs.getSetting("nCycles").isGiven())
         self.assertFalse(cs.getSetting("burnSteps").isGiven())
 
+    def test_readingAValueInCodeDoesNotGiveIt(self):
+        cs = caseSettings.Settings()
+        _ = cs["nCycles"], cs.getSetting("burnSteps").value, list(cs.values())
+        self.assertFalse(any(s.isGiven() for s in cs.values() if s.isDefault()))
+
     def test_modifiedAndAssignedAreGiven(self):
         cs = caseSettings.Settings()
         default = cs.getSetting("nCycles").default
