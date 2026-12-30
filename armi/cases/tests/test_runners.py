@@ -194,6 +194,33 @@ class TestLocalRunner(unittest.TestCase):
             self.assertEqual(stamp, os.path.getmtime(os.path.join(next(iter(suite)).directory, worker.RESULT_FILE)))
             self.assertEqual(suite.resultsTable()[1]["power"], 2.5e6)
 
+    def test_aChangedCaseRunsItsNewInputs(self):
+        """A case changed since its inputs were written gets them written again, so it runs what it says."""
+        from armi import cases, settings
+        from armi.testing import TESTING_ROOT
+
+        base = cases.Case(
+            settings.Settings(os.path.join(TESTING_ROOT, "reactors", "smallestTestReactor", "armiRunSmallest.yaml"))
+        )
+
+        def suiteAt(power):
+            builder = SuiteBuilder(base)
+            builder.addSweep(Sweep.point(SettingsModifier("power", power)))
+            return builder.buildSuite(namingFunc=nameByIndex, task=f"{__name__}:reportPower")
+
+        with TemporaryDirectoryChanger():
+            first = suiteAt(1.0e6).run(LocalRunner(maxWorkers=1, timeout=120))
+            self.assertEqual(first["toy0"]["results"]["power"], 1.0e6)
+            again = suiteAt(1.0e6).run(LocalRunner(maxWorkers=1, timeout=120))
+            self.assertEqual(again["toy0"]["outcome"], "cached")
+
+            changed = suiteAt(2.0e6)
+            self.assertFalse(runners.inputsOnDiskMatch(next(iter(changed))))
+            result = changed.run(LocalRunner(maxWorkers=1, timeout=120))
+            self.assertEqual(result["toy0"]["outcome"], "ok")
+            self.assertEqual(result["toy0"]["results"]["power"], 2.0e6)
+            self.assertTrue(runners.inputsOnDiskMatch(next(iter(changed))))
+
     def test_casesKeepProgressRecords(self):
         """Each case's directory gets a progress record: waiting, then running, then how it ended."""
         from armi.utils import progress

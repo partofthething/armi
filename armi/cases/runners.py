@@ -248,7 +248,9 @@ class SuiteRunner:
         cases = [c for c in suite if c.enabled]
         jobs = {}
         for case in cases:
-            if not os.path.exists(case.cs.path):
+            if not os.path.exists(case.cs.path) or not inputsOnDiskMatch(case):
+                # A case changed since its inputs were written would otherwise run its old inputs, and its result
+                # would stand under its old hash: write what the case says now.
                 case.writeInputs(sourceDir=suite.cs.inputDirectory)
             directory = os.path.abspath(case.directory)
             jobs[case] = Job(
@@ -1332,6 +1334,42 @@ def linkProducts(source: str, destination: str, patterns: Sequence[str]) -> list
             os.symlink(os.path.relpath(path, destination), link)
             links.append(link)
     return links
+
+
+def inputsOnDiskMatch(case) -> bool:
+    """
+    Whether a case's settings and blueprints files say what the case says: the same given settings, compared as
+    written (the loading file aside, which writing a case renames), the same independent variables, and the same
+    blueprints, compared as they would be written.
+    """
+    import io
+
+    from armi import settings
+    from armi.cases.case import Case
+    from armi.reactor import blueprints
+    from armi.settings.fwSettings.globalSettings import CONF_LOADING_FILE
+
+    onDisk = settings.Settings(case.cs.path)
+    skip = {CONF_LOADING_FILE, "independentVariables"}
+
+    def given(cs):
+        return {name: s.dump() for name, s in cs.items() if s.isGiven() and name not in skip}
+
+    if given(onDisk) != given(case.cs):
+        return False
+    if Case(onDisk).independentVariables != case.independentVariables:
+        return False
+    if case._bp is None:
+        return True  # the case reads its blueprints from the file it names
+    if not os.path.isfile(os.path.join(onDisk.inputDirectory, onDisk[CONF_LOADING_FILE])):
+        return False
+
+    def dumped(bp):
+        stream = io.StringIO()
+        blueprints.Blueprints.dump(bp, stream)
+        return stream.getvalue()
+
+    return dumped(blueprints.loadFromCs(onDisk, roundTrip=True)) == dumped(case.bp)
 
 
 def _inputFiles(case) -> list[str]:
