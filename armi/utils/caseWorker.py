@@ -131,6 +131,9 @@ def runTask(directory: str) -> int:
 
     directory = os.path.abspath(directory)
     os.chdir(directory)
+    # the runner's PYTHONPATH is this interpreter's path, already in sys.path; a program the task starts (another
+    # Python, with packages of its own) must not inherit it
+    os.environ.pop("PYTHONPATH", None)
     job = readJob(directory)
     start = time.time()
     try:
