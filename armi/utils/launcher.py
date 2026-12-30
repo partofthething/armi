@@ -220,6 +220,12 @@ def _existing(path: str) -> str:
     return path
 
 
+def diskPath(directory: str, job: dict) -> str:
+    """Where a launch writes: its job's disk path, or its working directory (its ``cwd`` under its directory)."""
+    cwd = os.path.join(directory, job.get("cwd") or ".")
+    return os.path.expanduser((job.get("disk") or {}).get("path") or cwd)
+
+
 def stillToWrite(launchesRoot: str, device: int, besides: str | None = None) -> float:
     """
     The GB the launches running under ``launchesRoot`` on filesystem ``device`` still expect to write: each one's
@@ -231,13 +237,14 @@ def stillToWrite(launchesRoot: str, device: int, besides: str | None = None) -> 
             if not entry.is_dir() or entry.path == besides:
                 continue
             status = readJson(os.path.join(entry.path, STATUS_FILE)) or {}
-            disk = (readJson(os.path.join(entry.path, JOB_FILE)) or {}).get("disk") or {}
+            job = readJson(os.path.join(entry.path, JOB_FILE)) or {}
+            disk = job.get("disk") or {}
             if status.get("state") != "running" or not disk.get("estimateGB"):
                 continue
             try:
-                if os.stat(_existing(disk["path"])).st_dev != device:
+                if os.stat(_existing(diskPath(entry.path, job))).st_dev != device:
                     continue
-            except (OSError, KeyError):
+            except OSError:
                 continue
             pending += max(0.0, float(disk["estimateGB"]) - float(status.get("diskWrittenGB") or 0.0))
     return pending
@@ -385,10 +392,10 @@ def run(directory: str) -> int:
     env = {**os.environ, **{k: os.path.expanduser(v) for k, v in job.get("env", {}).items()}}
     cwd = os.path.join(directory, job.get("cwd") or ".")
     disk = job.get("disk") or {}
-    diskPath = os.path.expanduser(disk.get("path") or cwd)
+    writesTo = diskPath(directory, job)
     if disk.get("estimateGB"):
         refusal = diskCheck(
-            diskPath,
+            writesTo,
             float(disk["estimateGB"]),
             float(MIN_FREE_GB if disk.get("minFreeGB") is None else disk["minFreeGB"]),
             launchesRoot=os.path.dirname(directory),
@@ -397,7 +404,7 @@ def run(directory: str) -> int:
         if refusal:
             writeStatus(directory, state="refused", finished=now(), reason=refusal)
             return 1
-    diskStart = treeBytes(diskPath) if disk.get("estimateGB") else None
+    diskStart = treeBytes(writesTo) if disk.get("estimateGB") else None
     # nothing reaches the command through PYTHONPATH: frozen code runs from the launch's venv, called directly
     env.pop("PYTHONPATH", None)
     # what the command runs notes where it keeps progress records, and its steps, in this launch (armi.utils.progress)
@@ -452,7 +459,7 @@ def run(directory: str) -> int:
             beats += 1
             written = {}
             if diskStart is not None and beats % DISK_EVERY == 0:
-                written = {"diskWrittenGB": _rounded(max(0, treeBytes(diskPath) - diskStart) / 1e9)}
+                written = {"diskWrittenGB": _rounded(max(0, treeBytes(writesTo) - diskStart) / 1e9)}
             writeStatus(directory, heartbeat=now(), availableMemoryGB=_rounded(availableMemoryGB()), **written)
     state = "stopped" if stopped else ("done" if code == 0 else "failed")
     writeStatus(directory, state=state, exitCode=code, finished=now(), wallSeconds=round(time.time() - start))
