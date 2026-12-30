@@ -114,6 +114,8 @@ class Setting:
         self.oldNames: list[tuple[str, datetime.date | None]] = oldNames or []
         self._default = default
         self._value = copy.deepcopy(default)  # break link from _default
+        #: Whether the value was given (read from an input, assigned), whatever it is, rather than left at the default
+        self.explicit = False
         # Retain the passed schema so that we don't accidentally stomp on it in addOptions(), et.al.
         self._customSchema = schema
         self._setSchema()
@@ -194,6 +196,7 @@ class Setting:
             raise
 
         self._value = self._load(val)
+        self.explicit = True
 
     def addOptions(self, options: list[Option]):
         """Extend this Setting's options with extra options."""
@@ -220,6 +223,8 @@ class Setting:
         self._default = newDefault.value
         self._setSchema()
         self.value = newDefault.value
+        # a plugin's new default is not a value anyone gave
+        self.explicit = False
 
     @staticmethod
     def _load(inputVal):
@@ -271,6 +276,7 @@ class Setting:
         Skips the property setter because default val should already be validated.
         """
         self._value = copy.deepcopy(self.default)
+        self.explicit = False
 
     def isDefault(self):
         """
@@ -280,6 +286,16 @@ class Setting:
         behavior seems acceptable.
         """
         return self.value == self.default
+
+    def isGiven(self):
+        """
+        Whether the setting was given a value (read from an input or assigned), even one equal to its default.
+
+        A setting at its default value may still have been written in the input on purpose: code that lets
+        changed settings override options of its own (a design's lattice options, say) must take such a
+        setting too, or an input that names the default gets the code's own value instead, silently.
+        """
+        return self.explicit or not self.isDefault()
 
     @property
     def offDefault(self):

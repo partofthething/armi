@@ -140,6 +140,48 @@ class TestSettings(unittest.TestCase):
         self.assertEqual(d["something"], 1.234)
 
 
+class TestGivenSettings(unittest.TestCase):
+    """A setting knows whether it was given a value, also one equal to its default."""
+
+    def test_aSettingReadAtItsDefaultIsGiven(self):
+        cs = caseSettings.Settings()
+        default = cs.getSetting("nCycles").default
+        self.assertFalse(cs.getSetting("nCycles").isGiven())
+        cs.loadFromString(f"settings:\n  nCycles: {default}\n")
+        self.assertTrue(cs.getSetting("nCycles").isDefault())
+        self.assertTrue(cs.getSetting("nCycles").isGiven())
+        self.assertFalse(cs.getSetting("burnSteps").isGiven())
+
+    def test_readingAValueInCodeDoesNotGiveIt(self):
+        cs = caseSettings.Settings()
+        _ = cs["nCycles"], cs.getSetting("burnSteps").value, list(cs.values())
+        self.assertFalse(any(s.isGiven() for s in cs.values() if s.isDefault()))
+
+    def test_modifiedAndAssignedAreGiven(self):
+        cs = caseSettings.Settings()
+        default = cs.getSetting("nCycles").default
+        self.assertTrue(cs.modified(newSettings={"nCycles": default}).getSetting("nCycles").isGiven())
+        cs["burnSteps"] = cs.getSetting("burnSteps").default
+        self.assertTrue(cs.getSetting("burnSteps").isGiven())
+        self.assertFalse(caseSettings.Settings().getSetting("burnSteps").isGiven())
+
+    def test_givenSurvivesCopiesAndPickling(self):
+        import pickle
+
+        cs = caseSettings.Settings().modified(newSettings={"nCycles": caseSettings.Settings()["nCycles"]})
+        for copied in (cs.duplicate(), pickle.loads(pickle.dumps(cs))):
+            self.assertTrue(copied.getSetting("nCycles").isGiven())
+            self.assertFalse(copied.getSetting("burnSteps").isGiven())
+
+    def test_revertingAndNewDefaultsAreNotGiven(self):
+        cs = caseSettings.Settings().modified(newSettings={"nCycles": 3})
+        cs.revertToDefaults()
+        self.assertFalse(cs.getSetting("nCycles").isGiven())
+        one = setting.Setting("aNumber", default=1, description="a number")
+        one.changeDefault(setting.Default(2, "aNumber"))
+        self.assertFalse(one.isGiven())
+
+
 class TestAddingOptions(unittest.TestCase):
     def setUp(self):
         self.dc = directoryChangers.TemporaryDirectoryChanger()

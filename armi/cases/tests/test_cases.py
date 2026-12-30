@@ -228,11 +228,11 @@ class TestArmiCase(unittest.TestCase):
             clonedYaml = testTitle + ".yaml"
             self.assertTrue(os.path.exists(clonedYaml))
             self.assertTrue(shortCase.title, testTitle)
-            # Check on some expected settings
-            # Availability factor is in the original settings file but since it is a
-            # default value, gets removed for the write-out
+            # Check on some expected settings. Availability factor is in the original settings file at its
+            # default value: given, so it is kept; a setting the file does not give, at its default, is not.
             txt = pathlib.Path(clonedYaml).read_text()
-            self.assertNotIn("availabilityFactor", txt)
+            self.assertIn("availabilityFactor", txt)
+            self.assertNotIn("nTasks", txt)
             self.assertIn("verbosity: important", txt)
 
         # test the medium write style
@@ -242,8 +242,7 @@ class TestArmiCase(unittest.TestCase):
             case.clone(writeStyle="medium")
             clonedYaml = "armiRun.yaml"
             self.assertTrue(os.path.exists(clonedYaml))
-            # Availability factor is in the original settings file and it is a default
-            # value. While "short" (default writing style) removes, "medium" should not
+            # Availability factor is in the original settings file at its default value; "medium" keeps it
             txt = pathlib.Path(clonedYaml).read_text()
             self.assertIn("availabilityFactor", txt)
 
@@ -556,17 +555,17 @@ class TestExtraInputWriting(unittest.TestCase):
             case = baseCase.clone()
             case.writeInputs()
             self.assertTrue(os.path.exists(cs[CONF_SHUFFLE_LOGIC]))
-            # Availability factor is in the original settings file but since it is a default value,
-            # gets removed for the write-out
+            # Availability factor is in the original settings file at its default value: given, so kept;
+            # a setting the file does not give, at its default, is not written.
             txt = pathlib.Path("armiRun.yaml").read_text()
-            self.assertNotIn("availabilityFactor", txt)
+            self.assertIn("availabilityFactor", txt)
+            self.assertNotIn("nTasks", txt)
             self.assertIn("armiRun-blueprints.yaml", txt)
 
         with directoryChangers.TemporaryDirectoryChanger():
             case = baseCase.clone(writeStyle="medium")
             case.writeInputs(writeStyle="medium")
-            # Availability factor is in the original settings file and it is a default value. While
-            # "short" (default writing style) removes, "medium" should not
+            # Availability factor is in the original settings file at its default value; "medium" keeps it
             txt = pathlib.Path("armiRun.yaml").read_text()
             self.assertIn("availabilityFactor", txt)
 

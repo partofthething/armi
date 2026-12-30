@@ -147,9 +147,10 @@ class TestCloneArmiRunCommandBatch(unittest.TestCase):
             self.assertEqual(ca.args.settingsWriteStyle, "short")
             clonedYaml = "armiRun.yaml"
             self.assertTrue(os.path.exists(clonedYaml))
-            # validate a setting that has a default value was removed
+            # a default the input does not give is left out; one it gives stays
             txt = pathlib.Path(clonedYaml).read_text()
-            self.assertNotIn("availabilityFactor", txt)
+            self.assertNotIn("nTasks", txt)
+            self.assertIn("availabilityFactor", txt)
 
     def test_cloneArmiRunCommandBatchInvokeMedium(self):
         """Test the "clone armi run" batch entry point, on medium detail.
