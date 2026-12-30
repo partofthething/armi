@@ -158,7 +158,11 @@ def runTask(directory: str) -> int:
             title: os.path.normpath(os.path.join(directory, path)) for title, path in job["dependencies"].items()
         }
         results = tasks.resolve(job["task"])(case, dependencies)
-    except Exception:
+    except Exception as error:
+        failedWith = getattr(error, "results", None)  # tasks.TaskFailed: a failure with results to keep
+        if isinstance(failedWith, dict) and type(error).__name__ == "TaskFailed":
+            writeResult(directory, job, "failed", failedWith, round(time.time() - start, 1), error=str(error))
+            return 1
         traceback.print_exc()
         writeResult(directory, job, "failed", wallSeconds=round(time.time() - start, 1), error=traceback.format_exc())
         return 1
