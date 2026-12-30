@@ -197,6 +197,12 @@ Each launch keeps its state in a status file on the host, with a heartbeat and t
      waiting -> stopped [label="--stop"];
    }
 
+``armi launches`` reads each record against its host: a launch still ``waiting``, ``building`` or ``running`` by
+its record shows as ``dead`` when its launcher's process is gone from the host it ran on (a launcher that crashed,
+or a host that rebooted), and as ``stale`` when its last heartbeat is older than 30 minutes (set
+``ARMI_LAUNCH_STALE_SECONDS``). The record itself is never rewritten; the listing names the state it says. A
+``--wait`` ends on a dead launch.
+
 ``--after`` turns launches into chains and queues; repeat it to wait for several (``--after a --after b``), as ``--env NAME=VALUE`` and ``--repository PATH`` are repeated. A failure stops everything downstream of it and nothing else:
 
 .. graphviz::

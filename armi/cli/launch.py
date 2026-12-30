@@ -132,4 +132,6 @@ def _summary(name: str, status: dict) -> str:
         )
     if status.get("availableMemoryGB") is not None and status.get("state") == "running":
         extra += f", {status['availableMemoryGB']} GB free"
+    if status.get("recordedState"):
+        extra += f" (its record says {status['recordedState']})"
     return f"{name:32s} {status.get('state', 'unknown'):8s} {when}{extra}"

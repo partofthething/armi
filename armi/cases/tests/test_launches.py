@@ -1,7 +1,9 @@
 """Launches on this machine: detached, chained, stopped, and on frozen code."""
 
+import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -156,6 +158,36 @@ class TestLocalLaunches(unittest.TestCase):
     def test_launchesListsThemAll(self):
         _until(self.launch("one", "true"), ("done",))
         self.assertEqual(launches.launches(self.host)["one"]["state"], "done")
+
+    def _record(self, name: str, **status) -> str:
+        directory = os.path.join(self.host.root, "launches", name)
+        os.makedirs(directory, exist_ok=True)
+        launcher.writeStatus(directory, host=socket.gethostname(), **status)
+        return directory
+
+    def test_aLaunchWhoseLauncherIsGoneIsDeadAndItsRecordIsKept(self):
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        directory = self._record("crashed", state="waiting", launcherPid=gone.pid, submitted=launcher.now())
+        status = launches.launches(self.host)["crashed"]
+        self.assertEqual((status["state"], status["recordedState"]), ("dead", "waiting"))
+        self.assertEqual(launches.Launch(self.host, "crashed").status()["state"], "dead")
+        with open(os.path.join(directory, launcher.STATUS_FILE)) as f:
+            self.assertEqual(json.load(f)["state"], "waiting")  # read, never rewritten
+
+    def test_aLaunchWhoseHeartbeatStoppedIsStale(self):
+        old = "2026-01-01T00:00:00+00:00"
+        self._record("hung", state="running", launcherPid=os.getpid(), started=old, heartbeat=old)
+        self._record("alive", state="running", launcherPid=os.getpid(), heartbeat=launcher.now())
+        listed = launches.launches(self.host)
+        self.assertEqual((listed["hung"]["state"], listed["hung"]["recordedState"]), ("stale", "running"))
+        self.assertEqual(listed["alive"]["state"], "running")
+
+    def test_aFinishedLaunchIsAsItsRecordSays(self):
+        self._record("old", state="done", launcherPid=999_999_999, finished="2026-01-01T00:00:00+00:00")
+        self.assertEqual(launches.launches(self.host)["old"], launches.Launch(self.host, "old").status())
+        self.assertEqual(launches.launches(self.host)["old"]["state"], "done")
+        self.assertEqual(launches.Launch(self.host, "never").status(), {"state": "unknown"})
 
 
 class TestCodeSnapshots(unittest.TestCase):
