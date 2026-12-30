@@ -158,6 +158,20 @@ class TestSettingsWriter(unittest.TestCase):
         self.assertIn("nCycles: 55", txt)
         self.assertNotIn("nTasks", txt)
 
+    def test_writeShortKeepsASettingGivenAtItsDefault(self):
+        """A setting given at its default value is written, and is given again when the file is read back."""
+        default = self.cs.getSetting("nTasks").default
+        cs = self.cs.modified(newSettings={"nTasks": default})
+        cs.writeToYamlFile(self.filepathYaml, style="short")
+        self.assertIn(f"nTasks: {default}", pathlib.Path(self.filepathYaml).read_text())
+        reread = settings.Settings(self.filepathYaml)
+        self.assertTrue(reread.getSetting("nTasks").isGiven())
+        self.assertFalse(reread.getSetting("burnSteps").isGiven())
+
+        cs.revertToDefaults()
+        cs.writeToYamlFile(self.filepathYaml, style="short")
+        self.assertNotIn("nTasks", pathlib.Path(self.filepathYaml).read_text())
+
     def test_writeMedium(self):
         """Setting output as a sparse file that only includes defaults if they are
         user-specified.

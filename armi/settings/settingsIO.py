@@ -232,9 +232,11 @@ class SettingsWriter:
     This can write in three styles:
 
     short
-        setting values that are not their defaults only
+        the settings that are given (:py:meth:`~armi.settings.setting.Setting.isGiven`): off their defaults, or
+        set (read from an input or assigned) even at their default value, so a value given at its default still
+        overrides whatever a plugin would otherwise put in its place once the file is read back
     medium
-        preserves all settings originally in file even if they match the default value
+        the short style's, and every setting originally in the file even if it matches the default value
     full
         all setting values regardless of default status
     """
@@ -296,14 +298,10 @@ class SettingsWriter:
         """
         settingData = collections.OrderedDict()
         for settingName, settingObject in iter(sorted(self.cs.items(), key=lambda name: name[0].lower())):
-            if self.style == WRITE_SHORT and not settingObject.offDefault:
+            if self.style == WRITE_SHORT and not settingObject.isGiven():
                 continue
 
-            if (
-                self.style == WRITE_MEDIUM
-                and not settingObject.offDefault
-                and settingName not in self.settingsSetByUser
-            ):
+            if self.style == WRITE_MEDIUM and not settingObject.isGiven() and settingName not in self.settingsSetByUser:
                 continue
 
             attribs = settingObject.getCustomAttributes().items()
