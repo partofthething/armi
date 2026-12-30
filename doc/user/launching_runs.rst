@@ -195,7 +195,7 @@ Each launch keeps its state in a status file on the host, with a heartbeat and t
      waiting -> stopped [label="--stop"];
    }
 
-``--after`` turns launches into chains and queues. A failure stops everything downstream of it and nothing else:
+``--after`` turns launches into chains and queues; repeat it to wait for several (``--after a --after b``), as ``--env NAME=VALUE`` and ``--repository PATH`` are repeated. A failure stops everything downstream of it and nothing else:
 
 .. graphviz::
    :caption: A batch as launches: each design's case after the one before (so their memory never adds up), its

@@ -20,10 +20,19 @@ class LaunchCommand(EntryPoint):
         self.parser.add_argument("launchName", help="The launch's name, unique on the host.")
         self.parser.add_argument("--inputs", help="A local directory copied into the launch directory first.")
         self.parser.add_argument("--cwd", help="Where the command runs, relative to the launch directory.")
-        self.parser.add_argument("--after", nargs="+", default=[], help="Launches on the host to wait for.")
-        self.parser.add_argument("--env", nargs="+", default=[], metavar="NAME=VALUE", help="More environment.")
+        # each repeatable option takes one value, so it never takes the host or the launch name with it
         self.parser.add_argument(
-            "--repository", nargs="+", default=[], help="More git working trees to freeze with the application's."
+            "--after", action="append", default=[], metavar="NAME", help="A launch on the host to wait for; repeat."
+        )
+        self.parser.add_argument(
+            "--env", action="append", default=[], metavar="NAME=VALUE", help="More environment; repeat."
+        )
+        self.parser.add_argument(
+            "--repository",
+            action="append",
+            default=[],
+            metavar="PATH",
+            help="A git working tree to freeze with the application's; repeat.",
         )
         self.parser.add_argument("--no-freeze", action="store_true", help="Use the host's code, not frozen code.")
         self.parser.add_argument(
