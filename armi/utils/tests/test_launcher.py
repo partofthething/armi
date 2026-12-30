@@ -1,7 +1,9 @@
 """The launcher's portable process helpers: stopping a process tree, and the memory left."""
 
+import contextlib
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -43,6 +45,52 @@ class TestKillTree(unittest.TestCase):
             with self.assertRaises(psutil.NoSuchProcess):
                 process.wait(timeout=10)
                 process.status()
+
+
+#: A process that starts another in a process group of its own, as ``timeout`` does, says its pid and sleeps.
+REGROUPS = (
+    "import subprocess, sys, time; "
+    "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], process_group=0); "
+    "print(p.pid, flush=True); time.sleep(60)"
+)
+
+
+@unittest.skipUnless(os.path.isdir("/proc/self"), "needs /proc to see a session")
+class TestKillGroup(unittest.TestCase):
+    """Stopping a session stops what moved to a process group of its own, and says what is left."""
+
+    def setUp(self):
+        self.child = subprocess.Popen(
+            [sys.executable, "-c", REGROUPS], stdout=subprocess.PIPE, text=True, start_new_session=True
+        )
+        self.grandchild = int(self.child.stdout.readline())
+        self.addCleanup(self.child.stdout.close)
+
+    def tearDown(self):
+        for pid in (self.grandchild, self.child.pid):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+        self.child.wait()
+
+    def test_survivorsListsTheSession(self):
+        pids = {p["pid"] for p in launcher.survivors(self.child.pid)}
+        self.assertEqual(pids, {self.child.pid, self.grandchild})
+        self.assertNotEqual(os.getpgid(self.grandchild), self.child.pid)
+
+    def test_aProcessInItsOwnGroupStopsToo(self):
+        self.assertEqual(launcher.killGroup(self.child), [])
+        self.assertIsNotNone(self.child.poll())
+        self.assertFalse(_alive(self.grandchild))
+
+
+def _alive(pid):
+    """Whether pid runs (a zombie waiting for its parent does not)."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            stat = f.read()
+    except OSError:
+        return False
+    return stat[stat.rfind(")") + 2] not in "ZX"
 
 
 class TestAvailableMemory(unittest.TestCase):
