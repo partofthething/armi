@@ -211,6 +211,7 @@ class TestLocalRunner(unittest.TestCase):
         with TemporaryDirectoryChanger():
             first = suiteAt(1.0e6).run(LocalRunner(maxWorkers=1, timeout=120))
             self.assertEqual(first["toy0"]["results"]["power"], 1.0e6)
+            self.assertTrue(runners.inputsOnDiskMatch(next(iter(suiteAt(1.0e6)))))
             again = suiteAt(1.0e6).run(LocalRunner(maxWorkers=1, timeout=120))
             self.assertEqual(again["toy0"]["outcome"], "cached")
 
