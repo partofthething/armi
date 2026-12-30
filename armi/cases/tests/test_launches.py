@@ -288,6 +288,28 @@ class TestLaunchVenvs(unittest.TestCase):
         self.assertEqual(_until(same, ("done", "failed"), seconds=120)["state"], "done")
         self.assertNotIn("building venv", same.log())
 
+    def test_aDirtyTreeIsRefusedBeforeAnythingIsSent(self):
+        for name, change in (("edited", "tinypkg/__init__.py"), ("untracked", "tinypkg/new.py")):
+            with open(os.path.join(self.repo, change), "a") as f:
+                f.write("EXTRA = 1\n")
+            with self.assertRaisesRegex(launches.DirtyTree, change):
+                self.launch(name)
+            self.assertFalse(os.path.exists(self.host.root), "nothing reaches the host")
+            self.assertFalse(os.path.exists(os.path.join(self.tmp.destination, "code-cache")), "nothing is frozen")
+            _git(self.repo, "checkout", "--", ".")
+            _git(self.repo, "clean", "-qfd")
+
+    def test_aDirtyLaunchFreezesTheChangesWhenAllowed(self):
+        with open(os.path.join(self.repo, "tinypkg", "__init__.py"), "w") as f:
+            f.write("VALUE = 3\n")
+        launch = launches.launch(
+            self.host, "dirty", ["python", "-c", "import tinypkg; print(tinypkg.VALUE)"],
+            repositories=[self.repo], lock=self.lock, allowDirty=True,
+        )  # fmt: skip
+        self.assertEqual(_until(launch, ("done", "failed"), seconds=120)["state"], "done", launch.log())
+        self.assertEqual(launch.log().strip().splitlines()[-1], "3")
+        self.assertTrue(launch.job()["code"][0]["dirty"])
+
     def test_aFrozenLaunchNeedsALock(self):
         with self.assertRaisesRegex(ValueError, "uv.lock"):
             launches.launch(self.host, "nolock", ["true"], repositories=[self.repo])

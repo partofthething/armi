@@ -26,3 +26,4 @@ class TestLaunchOptions(unittest.TestCase):
     def test_noRepeatedOptionMeansNone(self):
         args = self.parse(["big-vm", "only", "--", "true"])
         self.assertEqual((args.env, args.after, args.repository), ([], [], []))
+        self.assertFalse(args.allow_dirty, "a dirty tree is refused unless allowed")

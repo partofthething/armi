@@ -155,8 +155,10 @@ Frozen code
 ===========
 
 Before a launch starts, ARMI, the application, its plugins and any other repository named are copied at their commits
-(:py:mod:`armi.cases.codeSnapshots`). Uncommitted changes to tracked files are included. Each copy is made once per
-commit and shared by every launch that uses it. The launch's ``launch.json`` records every commit, so a result can
+(:py:mod:`armi.cases.codeSnapshots`). A launch from a working tree with uncommitted changes or untracked files is
+refused before anything is copied, with what is uncommitted listed: commit first. ``--allow-dirty`` freezes the
+changes to tracked files instead, as a commit that no branch holds (untracked files are left out). Each copy is made
+once per commit and shared by every launch that uses it. The launch's ``launch.json`` records every commit, so a result can
 always be traced to the code that produced it, and editing the working tree here never reaches a run in progress.
 
 Launches

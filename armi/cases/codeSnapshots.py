@@ -8,8 +8,10 @@ directory named for its commit. A launch installs the copies into a venv of thei
 (:py:func:`armi.cases.launches.venvSpec`), so the run imports them as installed packages. A copy is made once per
 commit and shared by every run of it.
 
-Uncommitted changes to tracked files are included: they are frozen through ``git stash create``, a commit of the
-working tree that changes nothing in the repository, and recorded as ``dirty``. Untracked files are not.
+A launch refuses a repository with uncommitted changes or untracked files (:py:func:`uncommitted`), before anything is
+copied, unless it is told to allow them: then changes to tracked files are frozen through ``git stash create``, a
+commit of the working tree that changes nothing in the repository, and recorded as ``dirty``. Untracked files are not
+frozen, and such a commit is reachable from no branch, so later it may not be found again.
 
 Packages that are not in a git working tree (installed from a package index, say) are left to the environment the
 run starts in.
@@ -89,16 +91,11 @@ def _ignored(top: str, path: str) -> bool:
     return subprocess.run(["git", "-C", top, "check-ignore", "-q", relative], stdin=subprocess.DEVNULL).returncode == 0
 
 
-def freeze(
-    destination: str, modules: Sequence[str] | None = None, repositories: Sequence[str] = ()
-) -> list[FrozenRepository]:
+def repositoryTops(modules: Sequence[str] | None = None, repositories: Sequence[str] = ()) -> list[str]:
     """
-    Copy the repositories of ``modules`` (the application's, by default) and ``repositories`` into ``destination``.
-
-    Returns what was frozen; each copy is ``destination/<repository>-<commit>``, and the snapshot's manifest is
-    written beside them (:py:data:`MANIFEST_FILE`).
+    The working trees :py:func:`freeze` copies, each once: those of ``modules`` (the application's, by default)
+    and of ``repositories``.
     """
-    os.makedirs(destination, exist_ok=True)
     tops: list[str] = []
     for module in modules if modules is not None else applicationModules():
         entry = _pathEntry(module)
@@ -110,7 +107,28 @@ def freeze(
         if top is None:
             raise ValueError(f"{path} is not in a git working tree, so it cannot be frozen")
         tops.append(top)
-    frozen = [_freezeOne(top, destination) for top in dict.fromkeys(tops)]
+    return list(dict.fromkeys(tops))
+
+
+def uncommitted(top: str) -> str:
+    """
+    What is uncommitted in a working tree (``git status --porcelain``: changes, and untracked files git does not
+    ignore), or an empty string if nothing is.
+    """
+    return _git(top, "status", "--porcelain")
+
+
+def freeze(
+    destination: str, modules: Sequence[str] | None = None, repositories: Sequence[str] = ()
+) -> list[FrozenRepository]:
+    """
+    Copy the repositories of ``modules`` (the application's, by default) and ``repositories`` into ``destination``.
+
+    Returns what was frozen; each copy is ``destination/<repository>-<commit>``, and the snapshot's manifest is
+    written beside them (:py:data:`MANIFEST_FILE`).
+    """
+    os.makedirs(destination, exist_ok=True)
+    frozen = [_freezeOne(top, destination) for top in repositoryTops(modules, repositories)]
     with open(os.path.join(destination, MANIFEST_FILE), "w") as f:
         json.dump([asdict(r) for r in frozen], f, indent=1)
     return frozen

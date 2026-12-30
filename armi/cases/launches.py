@@ -6,10 +6,11 @@ tree it was started from staying as it was. :py:func:`launch` sends a command to
 as a named launch:
 
 * the code is frozen first (:py:mod:`~armi.cases.codeSnapshots`): ARMI, the application and its plugins, and any
-  other repositories named, each at its commit, copied to the host once. The host builds a venv of them
-  (:py:func:`venvSpec`): the third-party packages of the driving project's ``uv.lock``, the frozen copies installed
-  (not editable, so their entry points work), once per set of commits, lock and Python, and then read-only. The
-  command's ``python`` is that venv's, called directly, with no ``PYTHONPATH``;
+  other repositories named, each at its commit, copied to the host once. A launch from a tree with uncommitted
+  changes or untracked files is refused (:py:class:`DirtyTree`) before anything is sent, unless ``allowDirty``.
+  The host builds a venv of them (:py:func:`venvSpec`): the third-party packages of the driving project's
+  ``uv.lock``, the frozen copies installed (not editable, so their entry points work), once per set of commits, lock
+  and Python, and then read-only. The command's ``python`` is that venv's, called directly, with no ``PYTHONPATH``;
 * an ``inputs`` directory, if given, is copied into the launch's own directory, so the launch has its own copy to
   write into and later edits here do not reach it;
 * the launch starts detached on the host (:py:mod:`armi.utils.launcher`, copied beside its job) with the host's setup
@@ -54,6 +55,10 @@ from armi.utils import launcher
 LAUNCHER_FILE = "launcher.py"
 
 CODE_CACHE = os.environ.get("ARMI_CODE_CACHE") or os.path.join("~", ".cache", "armi", "code")
+
+
+class DirtyTree(RuntimeError):
+    """A launch refused because a repository it would freeze has uncommitted changes or untracked files."""
 
 
 class Refused(RuntimeError):
@@ -167,6 +172,7 @@ def launch(
     diskPath: str | None = None,
     minFreeGB: float | None = None,
     lock: str | None = None,
+    allowDirty: bool = False,
 ) -> Launch:
     """
     Start ``argv`` on ``host`` as the launch ``name``, and return it.
@@ -200,7 +206,18 @@ def launch(
     lock : str, optional
         The ``uv.lock`` of the project that drives the run, whose third-party packages the venv of the frozen code is
         built with (:py:func:`venvSpec`). Needed with ``freezeCode``.
+    allowDirty : bool
+        Freeze repositories with uncommitted changes (as ``git stash create`` commits, recorded as ``dirty``) rather
+        than refuse the launch with :py:class:`DirtyTree`, before anything is sent, as by default.
     """
+    if freezeCode and not lock:
+        raise ValueError("A launch on frozen code needs the uv.lock its venv is built from (lock)")
+    if freezeCode and not allowDirty:
+        tops = codeSnapshots.repositoryTops(repositories=repositories)
+        dirty = {top: status for top in tops if (status := codeSnapshots.uncommitted(top))}
+        if dirty:
+            listing = "\n".join(f"{top}:\n{status}" for top, status in dirty.items())
+            raise DirtyTree(f"{name} not launched; commit or remove these first, or allow a dirty launch:\n{listing}")
     existing = Launch(host, name)
     state = existing.status()["state"]
     if state in ("waiting", "building", "running"):
@@ -208,8 +225,6 @@ def launch(
     shell, root, directory = existing._shell, existing.root, existing.directory
     shell.run(f"mkdir -p {shlex.quote(directory)}")
 
-    if freezeCode and not lock:
-        raise ValueError("A launch on frozen code needs the uv.lock its venv is built from (lock)")
     scratch = tempfile.mkdtemp(prefix="armi-launch-")
     frozen, venv = [], None
     if freezeCode:

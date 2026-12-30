@@ -36,6 +36,11 @@ class LaunchCommand(EntryPoint):
         )
         self.parser.add_argument("--no-freeze", action="store_true", help="Use the host's code, not frozen code.")
         self.parser.add_argument(
+            "--allow-dirty",
+            action="store_true",
+            help="Freeze uncommitted changes rather than refuse the launch (untracked files are left out).",
+        )
+        self.parser.add_argument(
             "--lock",
             help="The uv.lock of the project driving the run: the third-party packages of the frozen code's venv.",
         )
@@ -58,7 +63,7 @@ class LaunchCommand(EntryPoint):
         env = dict(item.split("=", 1) for item in self.args.env)
         try:
             self._launch(hosts, launches, argv, env)
-        except launches.Refused as refusal:
+        except (launches.Refused, launches.DirtyTree) as refusal:
             print(refusal)
             return 1
         return 0
@@ -79,6 +84,7 @@ class LaunchCommand(EntryPoint):
             diskPath=self.args.disk_path,
             minFreeGB=self.args.min_free,
             lock=self.args.lock,
+            allowDirty=self.args.allow_dirty,
         )
 
 
