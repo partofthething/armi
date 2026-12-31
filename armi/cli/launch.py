@@ -1,6 +1,5 @@
 """Start runs on a host and follow them: ``armi launch`` and ``armi launches`` (see :py:mod:`armi.cases.launches`)."""
 
-import argparse
 import json
 
 from armi.cli.entryPoint import EntryPoint
@@ -52,7 +51,9 @@ class LaunchCommand(EntryPoint):
         self.parser.add_argument(
             "--min-free", type=float, metavar="GB", help="The least free disk it may leave (50 GB by default)."
         )
-        self.parser.add_argument("argv", nargs=argparse.REMAINDER, help="The command, after --.")
+        # "*", not REMAINDER: REMAINDER takes every word after the name, options included, so the documented
+        # "armi launch host name --inputs ... -- command" lost its options to the command.
+        self.parser.add_argument("argv", nargs="*", help="The command, after --.")
 
     def invoke(self):
         from armi.cases import hosts, launches

@@ -27,3 +27,13 @@ class TestLaunchOptions(unittest.TestCase):
         args = self.parse(["big-vm", "only", "--", "true"])
         self.assertEqual((args.env, args.after, args.repository), ([], [], []))
         self.assertFalse(args.allow_dirty, "a dirty tree is refused unless allowed")
+
+    def test_optionsAfterTheHostAndNameAreTheLaunchsNotTheCommands(self):
+        """The documented order: host, name, options, then the command after --, its own options its."""
+        args = self.parse(
+            ["big-vm", "study-b7", "--inputs", "models/study", "--lock", "uv.lock", "--description", "why",
+             "--", "python", "study.py", "--only", "a", "--workers", "2"]
+        )  # fmt: skip
+        self.assertEqual((args.host, args.launchName), ("big-vm", "study-b7"))
+        self.assertEqual((args.inputs, args.lock, args.description), ("models/study", "uv.lock", "why"))
+        self.assertEqual([a for a in args.argv if a != "--"], ["python", "study.py", "--only", "a", "--workers", "2"])
