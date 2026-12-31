@@ -55,6 +55,17 @@ LISTING_TAIL = 40
 #: Seconds between updates of the progress records of the code runs going in this process.
 PROGRESS_SECONDS = float(os.environ.get("ARMI_PROGRESS_SECONDS") or 30)
 
+#: The time limit of every code run that sets none of its own, in seconds (``ARMI_CODE_TIMEOUT_SECONDS``; unset,
+#: none). A run's own ``timeoutSeconds`` wins. For a campaign whose layers start code runs without a limit: no run
+#: then hangs unnoticed.
+DEFAULT_TIMEOUT_ENV = "ARMI_CODE_TIMEOUT_SECONDS"
+
+
+def defaultTimeout() -> float | None:
+    """The time limit of a code run that sets none of its own (:py:data:`DEFAULT_TIMEOUT_ENV`), or None."""
+    value = os.environ.get(DEFAULT_TIMEOUT_ENV, "").strip()
+    return float(value) if value else None
+
 
 # ---------------------------------------------------------------------------
 # Codes and their runs
@@ -171,7 +182,8 @@ class CodeRun:
     listingPath : str, optional
         Where the code's standard output goes; by default ``<stem>.out`` beside the input.
     timeoutSeconds : float, optional
-        Stop a run that has not finished in this long, and count it as failed.
+        Stop a run that has not finished in this long, and count it as failed; by default
+        :py:func:`defaultTimeout`.
     retries : int, optional
         Reruns of a failed run; the code's own number by default.
     runner : armi.cases.runners.SuiteRunner, optional
@@ -204,7 +216,7 @@ class CodeRun:
         base = os.path.dirname(self.inputPath)
         self.runDir = os.path.abspath(runDir) if runDir else os.path.join(base, f"{self.stem}.run")
         self.listingPath = os.path.abspath(listingPath) if listingPath else os.path.join(base, f"{self.stem}.out")
-        self.timeoutSeconds = timeoutSeconds
+        self.timeoutSeconds = defaultTimeout() if timeoutSeconds is None else timeoutSeconds
         self.retries = code.retries if retries is None else retries
         self.runner = runner
         self.cache = cache

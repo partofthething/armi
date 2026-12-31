@@ -162,6 +162,20 @@ class TestCodeRun(CodeTestCase):
         self.assertFalse(result.succeeded)
         self.assertIn("time limit", result.failureReason())
 
+    def test_takesTheEnvironmentsTimeLimitWhenItSetsNone(self):
+        os.environ["SLEEP"] = "30"
+        os.environ[executers.DEFAULT_TIMEOUT_ENV] = "1"
+        try:
+            run = self.codeRun("a", "p24")
+            self.assertEqual(run.timeoutSeconds, 1.0)
+            self.assertEqual(self.codeRun("b", "p24", timeoutSeconds=5).timeoutSeconds, 5)  # its own wins
+            result = run.run()
+        finally:
+            del os.environ[executers.DEFAULT_TIMEOUT_ENV]
+        self.assertFalse(result.succeeded)
+        self.assertIn("time limit", result.failureReason())
+        self.assertIsNone(self.codeRun("c", "p24").timeoutSeconds)
+
 
 class TestRunAll(CodeTestCase):
     def test_ordersAndSkips(self):
