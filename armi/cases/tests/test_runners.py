@@ -78,6 +78,10 @@ def reportPythonPath(case, dependencies):
     return {"pythonPath": os.environ.get("PYTHONPATH")}
 
 
+def reportMaxThreads(case, dependencies):
+    return {"maxThreads": os.environ.get(threadBudget.MAX_THREADS_ENV)}
+
+
 def sumDependencies(case, dependencies):
     total = 0.0
     for directory in dependencies.values():
@@ -198,6 +202,27 @@ class TestLocalRunner(unittest.TestCase):
             results = suite.run(LocalRunner(maxWorkers=1, timeout=120))
             self.assertEqual(results["toy0"]["status"], "ok", results["toy0"])
             self.assertIsNone(results["toy0"]["results"]["pythonPath"], "a program the task starts gets none")
+
+    def test_workersSplitAFixedBudget(self):
+        """N case workers under a fixed budget get a share each, not the whole cap N times over."""
+        fixed = threadBudget.ThreadBudget(maxThreads=24, adaptive=False, cores=96)
+        share = lambda workers, jobs: LocalRunner(maxWorkers=workers, budget=fixed).workerShare(jobs)
+        self.assertEqual(share(4, 11), {threadBudget.MAX_THREADS_ENV: "6"})
+        self.assertEqual(share(11, 2), {threadBudget.MAX_THREADS_ENV: "12"}, "only the jobs there are run at once")
+        self.assertEqual(share(None, 3), {threadBudget.MAX_THREADS_ENV: "8"})
+        self.assertEqual(share(48, 48), {threadBudget.MAX_THREADS_ENV: "1"}, "never below one thread")
+        self.assertEqual(share(1, 5), {}, "one worker keeps the whole budget")
+        adaptive = threadBudget.ThreadBudget(maxThreads=24, adaptive=True, cores=96)
+        self.assertEqual(LocalRunner(maxWorkers=4, budget=adaptive).workerShare(4), {})
+
+    def test_eachWorkerSeesItsShare(self):
+        with TemporaryDirectoryChanger():
+            builder = toyBuilder()
+            builder.addSweep(Sweep.axis(Power(p) for p in (1.0e6, 2.0e6, 3.0e6)))
+            suite = builder.buildSuite(namingFunc=nameByIndex, task=f"{__name__}:reportMaxThreads")
+            fixed = threadBudget.ThreadBudget(maxThreads=12, adaptive=False, cores=96)
+            results = suite.run(LocalRunner(maxWorkers=3, timeout=120, budget=fixed))
+            self.assertEqual([r["results"]["maxThreads"] for r in results.values()], ["4"] * 3)
 
     def test_runCacheAndTable(self):
         with TemporaryDirectoryChanger():
@@ -397,7 +422,7 @@ class TestMemoryGuard(unittest.TestCase):
         guard = runners.MemoryGuard(floorGB=10.0, maxEvictions=1)
         stopped = []
 
-        def runOnce(directory, argv, timeout, stdin, stdout, nested):
+        def runOnce(directory, argv, timeout, stdin, stdout, nested, extraEnv=None):
             pathlib.Path(directory, stdout).write_text(f"run {len(stopped) + 1}")
             pathlib.Path(directory, f"partial{len(stopped) + 1}").touch()
             stopped.append(runners._Watched(mock.Mock(), time.monotonic(), evicted=True))

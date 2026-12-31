@@ -236,6 +236,19 @@ An ``inputs`` directory is copied into the launch's own directory, where the com
 here do not reach it. In a git working tree only what git sees is copied: the inputs and scripts, not the outputs of
 runs made beside them. Environment values starting ``~/`` are under the home directory of the host.
 
+Threads shared by case workers
+==============================
+
+A launch's code runs start as their threads fit in the host's thread budget
+(:py:mod:`armi.cases.threadBudget`); ``ARMI_MAX_THREADS`` caps it and ``ARMI_THREAD_BUDGET=fixed`` holds it at the
+cap whatever the other users' load. A :py:class:`~armi.cases.runners.LocalRunner` with several case workers splits a
+fixed budget among them. Each case worker builds its own budget, so ``N`` workers would otherwise each take the whole
+cap, ``N`` times what the launch was given. Each worker gets ``ARMI_MAX_THREADS`` = the cap // ``N`` instead (at least
+1), ``N`` being ``maxWorkers`` or the number of cases to run, whichever is smaller. For example, 11 workers under a
+cap of 88 get 8 threads each. The shares are set when the suite starts, so a worker does not take the threads of
+others that finish before it. An adaptive budget is not split: each worker counts its siblings' load among the
+others' and leaves it to them.
+
 The memory guard
 ================
 
