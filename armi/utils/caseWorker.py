@@ -43,6 +43,13 @@ def readJob(directory) -> dict:
         return json.load(f)
 
 
+def _plain(value):
+    """A numpy scalar or array a task returned, as the Python number or list JSON writes."""
+    if hasattr(value, "tolist"):
+        return value.tolist()
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
 def writeResult(directory, job, status, results=None, wallSeconds=None, error=None):
     result = {
         "title": job["title"],
@@ -56,7 +63,7 @@ def writeResult(directory, job, status, results=None, wallSeconds=None, error=No
         result["error"] = error
     path = os.path.join(directory, RESULT_FILE)
     with open(path + ".tmp", "w") as f:
-        json.dump(result, f, indent=1)
+        json.dump(result, f, indent=1, default=_plain)
     os.replace(path + ".tmp", path)
     return result
 

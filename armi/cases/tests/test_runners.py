@@ -203,6 +203,16 @@ class TestLocalRunner(unittest.TestCase):
             self.assertEqual(results["toy0"]["status"], "ok", results["toy0"])
             self.assertIsNone(results["toy0"]["results"]["pythonPath"], "a program the task starts gets none")
 
+    def test_aResultWithNumpyValuesIsWritten(self):
+        """A task's numpy scalars and arrays are written as plain numbers, not lost with the run."""
+        import numpy as np
+
+        with TemporaryDirectoryChanger() as tmp:
+            job = {"title": "t", "hash": "h"}
+            worker.writeResult(tmp.destination, job, "ok", {"peak": [np.int64(3)], "map": np.arange(2.0)})
+            with open(os.path.join(tmp.destination, worker.RESULT_FILE)) as f:
+                self.assertEqual(json.load(f)["results"], {"peak": [3], "map": [0.0, 1.0]})
+
     def test_workersSplitAFixedBudget(self):
         """N case workers under a fixed budget get a share each, not the whole cap N times over."""
         fixed = threadBudget.ThreadBudget(maxThreads=24, adaptive=False, cores=96)
