@@ -703,11 +703,41 @@ class LocalRunner(SuiteRunner):
     def __repr__(self):
         return "<LocalRunner>"
 
+    def prepare(self, jobs: Sequence[Job]):
+        super().prepare(jobs)
+        self._workerEnv = self.workerShare(len(jobs))
+
+    def workerShare(self, jobs: int) -> dict[str, str]:
+        """
+        The environment that splits a fixed thread budget across the case workers that run at once.
+
+        A case worker builds its own budget from the environment (:py:func:`armi.cases.threadBudget.hostBudget`), so
+        under ``ARMI_THREAD_BUDGET=fixed`` each of ``N`` workers would take the whole cap for its own code runs, ``N``
+        times the machine's share. Each gets ``ARMI_MAX_THREADS`` = the budget's ceiling // ``N`` instead (at least 1),
+        ``N`` being ``maxWorkers`` or the number of ``jobs``, whichever is smaller. The share is set when the suite
+        starts: a worker keeps it when others finish. An adaptive budget is left alone, since each worker counts its
+        siblings' load as the others' and leaves it to them.
+        """
+        from armi.cases import threadBudget
+
+        budget = self.budget
+        concurrent = min(self.maxWorkers or jobs, jobs)
+        if budget is None or budget.adaptive or concurrent <= 1:
+            return {}
+        share = max(1, budget.ceiling // concurrent)
+        runLog.important(f"{concurrent} case workers share {budget!r}: {share} threads each")
+        return {threadBudget.MAX_THREADS_ENV: str(share)}
+
     def execute(self, job: Job):
         """Run the worker for ``job``; its code runs (a study's lattices, say) are guarded one by one inside it."""
-        self.runCommand(job.directory, [self.python, "-m", "armi.utils.caseWorker", "."], nested=True)
+        self.runCommand(
+            job.directory,
+            [self.python, "-m", "armi.utils.caseWorker", "."],
+            nested=True,
+            env=getattr(self, "_workerEnv", None),
+        )
 
-    def runCommand(self, directory, argv, timeout=None, stdin=None, stdout=None, nested=False) -> int:
+    def runCommand(self, directory, argv, timeout=None, stdin=None, stdout=None, nested=False, env=None) -> int:
         """
         Run ``argv`` in ``directory`` under the :py:data:`memoryGuard`.
 
@@ -723,7 +753,7 @@ class LocalRunner(SuiteRunner):
         needGB = 0.0
         for attempt in range(memoryGuard.maxEvictions + 1):
             memoryGuard.admit(needGB, label=f"{argv[0]} in {directory}")
-            code, watched = self._runOnce(directory, argv, timeout, stdin, stdout, nested)
+            code, watched = self._runOnce(directory, argv, timeout, stdin, stdout, nested, env)
             if not watched.evicted:
                 return code
             if attempt == memoryGuard.maxEvictions:
@@ -735,8 +765,8 @@ class LocalRunner(SuiteRunner):
             runLog.warning(f"{argv[0]} in {directory} was stopped for memory; it runs again with {needGB:.1f} GB free")
         return OUT_OF_MEMORY
 
-    def _runOnce(self, directory, argv, timeout, stdin, stdout, nested=False):
-        env = {**os.environ, **self.env, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}
+    def _runOnce(self, directory, argv, timeout, stdin, stdout, nested=False, extraEnv=None):
+        env = {**os.environ, **self.env, **(extraEnv or {}), "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}
         with contextlib.ExitStack() as files:
             inFile = files.enter_context(open(os.path.join(directory, stdin))) if stdin else subprocess.DEVNULL
             outFile = files.enter_context(open(os.path.join(directory, stdout), "w")) if stdout else subprocess.DEVNULL
